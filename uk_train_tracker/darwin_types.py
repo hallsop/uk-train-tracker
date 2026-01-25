@@ -205,7 +205,7 @@ class ScheduleLocationType(ABC):
         if isinstance(self.wtp, str):
             self.wtp = WTP(self.wtp)
         if isinstance(self.wta, str):
-            self.wta = WTD(self.wta)
+            self.wta = WTA(self.wta)
         if isinstance(self.fid, str):
             self.fid = FID(self.fid)
         if isinstance(self.can, str):
