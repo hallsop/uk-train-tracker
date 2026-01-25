@@ -23,6 +23,6 @@ For the Darwin timetables, you will need to set up a GCP bucket for these to be 
 - Python environment details are outlined by [pyproject.toml](pyproject.toml)
 - For some examples, you will need to install the packages in the 'examples' dependency group
 
-## Examples
+## Examples
 Examples of how to use the tracker are shown in [examples](examples).
 These can require additional environment variables to be set if using google sheets and/or whatsapp integrations.
