@@ -95,7 +95,7 @@ def main():
                                 f"Details: {service.get_nr_link()}"
                             )
                             print(msg_out)
-                            del service
+                            services.remove_service(service)
                             break
 
                         if service.delay_notif_mins_pending:

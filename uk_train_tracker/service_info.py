@@ -135,9 +135,6 @@ class Service:
                 self.uid = uid
                 self.rid = rid
                 break
-        if self.uid or self.rid:
-            if self.notified_15:
-                self.notified_5 = False
 
     def get_rtt_link(self):
         return f"https://www.realtimetrains.co.uk/service/gb-nr:{self.uid}/{self.ssd}"

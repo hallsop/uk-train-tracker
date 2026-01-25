@@ -162,7 +162,7 @@ class CancelReason:
     def _get_canc_reason(self):
         try:
             return get_cancel_reason(self.reason_code)
-        except:
+        except Exception:
             return None
 
 
