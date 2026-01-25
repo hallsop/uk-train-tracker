@@ -141,7 +141,7 @@ class GoogleSheet:
         """
         Background thread for Google Sheets I/O.
         """
-        global services
+
         last_sync = 0
         while self._running:
             now = time.time()

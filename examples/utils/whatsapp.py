@@ -30,7 +30,7 @@ class WhatsappMessenger:
             if msg is None:
                 self._message_queue.task_done()
                 break
-            self._logger.info(f"Recieved message: {msg}")
+            self._logger.info(f"Received message: {msg}")
             msg = self.pre_message_processor(msg)
             self._logger.info(f"Sending message: {msg}")
             self.greenAPI.sending.sendMessage(self._target_number, str(msg))

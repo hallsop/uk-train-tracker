@@ -78,7 +78,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "INPUT MESSAGE:"
         )
         if not self.chat:
-            chat = self.client.chats.create(
+            self.chat = self.client.chats.create(
                 model="gemini-2.0-flash",
                 config=types.GenerateContentConfig(
                     system_instruction=sys_instr,
@@ -87,7 +87,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
                 ),
             )
 
-        response = chat.send_message(user_text)
+        response = self.chat.send_message(user_text)
 
         return response.text
 

@@ -25,8 +25,8 @@ class Service:
         date: datetime,
         time: DarwinTime,
         service_id: Optional[str] = None,
-        uid: Optional[RID] = None,
-        rid: Optional[UID] = None,
+        uid: Optional[UID] = None,
+        rid: Optional[RID] = None,
         platform: Optional[str] = None,
     ):
         self.start = start
@@ -184,18 +184,19 @@ class ServiceGroup:
 
     def remove_service(self, service: Service):
         with self.lock:
-            idx = None
+            idx_to_delete = None
             for idx, existing_service in enumerate(
                 self._services_by_rid.get(service.rid, [])
             ):
                 if service == existing_service:
                     idx_to_delete = idx
-            if idx_to_delete:
+            if idx_to_delete is not None:
                 del self._services_by_rid[service.rid][idx_to_delete]
+            idx_to_delete = None
             for idx, existing_service in enumerate(self._services):
                 if service == existing_service:
                     idx_to_delete = idx
-            if idx_to_delete:
+            if idx_to_delete is not None:
                 del self._services[idx_to_delete]
                 self._logger.info(
                     f"Stopped tracking service {service.rid}: {service.time} from {service.start.crs} to {service.dest.crs}"
