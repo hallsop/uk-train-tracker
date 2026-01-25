@@ -1,0 +1,116 @@
+import os
+import argparse
+import logging
+import random
+from google.genai import types, Client
+from tenacity import (
+    retry,
+    stop_after_attempt,
+    wait_exponential,
+    retry_if_exception_type,
+)
+from google.api_core import exceptions
+from google_sheets_and_whatsapp import ServiceCoordinator
+
+THEMES = [
+    "Victorian Steam",
+    "High-Speed Rail",
+    "The Grumpy Station Master",
+    "The Buffet Car",
+    "The Over-Excited Trainspotter",
+    "Commuter Chaos",
+    "Heritage Steam Lines",
+    "Freight Yards",
+]
+
+
+class PubCrawlServiceCoordinator(ServiceCoordinator):
+    def __init__(self, spreadsheet, sheet_name, whatsapp_num):
+        super().__init__(spreadsheet, sheet_name, whatsapp_num)
+        self.messenger.pre_message_processor = self.alter_text_pub_train_style
+        self.seeds_used = set()
+        self.client = Client(api_key=os.environ.get("GEMINI_API_KEY"))
+        self.chat = None
+        self.set_seed()
+
+    def arrived_callback(self, _):
+        self.send_next_train_trigger = True
+        self.set_seed()
+
+    def set_seed(self):
+        available_seeds = set(range(len(THEMES))) - self.seeds_used
+        if len(available_seeds) == 0:
+            self.seeds_used.clear()
+            available_seeds = set(range(len(THEMES)))
+        self.seed = random.choice(list(available_seeds))
+        self.seeds_used.add(self.seed)
+        self.chat = None
+        self._logger.info(f"Using theme {THEMES[self.seed]}")
+
+    @retry(
+        # Wait 2^x * 2 seconds between retries, maxing at 60 seconds
+        wait=wait_exponential(multiplier=2, min=2, max=60),
+        # Stop trying after 6 attempts
+        stop=stop_after_attempt(6),
+        # Only retry if it's a 429 (ResourceExhausted)
+        retry=retry_if_exception_type(exceptions.ResourceExhausted),
+    )
+    def alter_text_pub_train_style(self, user_text: str):
+        sys_instr = (
+            f"BASE YOUR MESSAGE AROUND THIS THEME: Trains: '{THEMES[self.seed]}'. "
+            "Your goal is to rewrite a train update for a group on a UK pub crawl. "
+            "1. VOICE: Adopt the specific vocabulary, tone, and slang of your theme. "
+            "2. CONTENT: Blend this theme with British pub culture (pints, ales, cheers). "
+            "3. Use plenty of emojis, keeping to themes above"
+            "4. RULES: "
+            "   - The existing message should form the first part of the output and only be lightly modified if you wish. Never prepend with an intro."
+            "   - Keep it short (2-3 lines max). "
+            "   - NO Markdown on URLs. Keep them raw. Never add a URL if it isn't in the message"
+            "   - Only bold *Time*, *Origin*, and *Destination*. Use single asterisks. "
+            "   - NEVER say 'making tracks'. "
+            "   - Do not start with filler words like 'Right', 'Listen up', or 'Here is'. "
+            "   - Do not suggest there is a replacement bus when there isn't"
+            "   - NEVER remove the number of hours/minutes a delay is, or how long it is until the next train"
+            "   - Never invent a reason for a delay."
+            "5. CRITICAL TIME LOGIC: "
+            "   - If scheduled to depart in, or delayed by < 15 mins: Do NOT suggest more drinks. "
+            "   - If scheduled to depart in, or delayed by > 20 mins: You may suggest another pint. "
+            "INPUT MESSAGE:"
+        )
+        if not self.chat:
+            self.chat = self.client.chats.create(
+                model="gemini-2.0-flash",
+                config=types.GenerateContentConfig(
+                    system_instruction=sys_instr,
+                    temperature=1.1,
+                    max_output_tokens=500,
+                ),
+            )
+
+        response = self.chat.send_message(user_text)
+
+        return response.text
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Track UK trains with WhatsApp alerts."
+    )
+    parser.add_argument("--spreadsheet_name", type=str, required=True)
+    parser.add_argument("--sheet_name", type=str, required=True)
+    parser.add_argument("--whatsapp_number", type=str, required=True)
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+
+    coordinator = PubCrawlServiceCoordinator(
+        args.spreadsheet_name, args.sheet_name, args.whatsapp_number
+    )
+    coordinator.run()
+
+
+if __name__ == "__main__":
+    main()

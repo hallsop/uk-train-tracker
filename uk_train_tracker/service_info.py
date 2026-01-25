@@ -1,0 +1,220 @@
+import logging
+from typing import List, Dict, Optional
+from datetime import datetime
+from threading import RLock
+
+from uk_train_tracker.cif_timetable import CIF_TIMETABLE
+from uk_train_tracker.ldbsvws import find_service_details, find_service_rid
+from uk_train_tracker.darwin_types import (
+    Station,
+    CancelReason,
+    LateReason,
+    DivertedReason,
+    DarwinTime,
+    UID,
+    RID,
+    Platform,
+)
+
+
+class Service:
+    def __init__(
+        self,
+        start: Station,
+        dest: Station,
+        date: datetime,
+        time: DarwinTime,
+        service_id: Optional[str] = None,
+        uid: Optional[UID] = None,
+        rid: Optional[RID] = None,
+        platform: Optional[str] = None,
+    ):
+        self.start = start
+        self.dest = dest
+        self._date = date
+        self.time = time
+        self.service_id = service_id
+        if uid:
+            self.uid = uid
+            if not rid:
+                self.rid = self._resolve_rid(self.uid)
+            else:
+                self.rid = rid
+        else:
+            self.uid, self.rid = self._resolve_uid_rid()
+
+        self.service_details = find_service_details(self.rid) if self.rid else []
+
+        if not self.service_details:
+            self.platform: Platform = Platform(platform)
+        else:
+            self.platform: Platform = Platform(
+                self.get_stop_details(self.start).get("platform", None)
+            )
+
+        self.estimated_dep = None
+        self.departed = False
+        self.arrived = False
+        self.cancelled = False
+        self.cancel_reason: Optional[CancelReason] = None
+        self.late_reason: Optional[LateReason] = None
+        self.diverted_reason: Optional[DivertedReason] = None
+        self.deleted = False
+
+    @classmethod
+    def from_dict(cls, data: Dict):
+        start = Station.from_crs(data["START"])
+        dest = Station.from_crs(data["DEST"])
+        date = datetime.strptime(data["DATE"], "%d/%m/%Y")
+        time = DarwinTime(data["TIME"])
+        uid = UID(data.get("UID")) if data.get("UID") else None
+        rid = RID(data.get("RID")) if data.get("RID") else None
+        platform = data.get("PLATFORM", None)
+        return cls(
+            start=start,
+            dest=dest,
+            date=date,
+            time=time,
+            uid=uid,
+            rid=rid,
+            platform=platform,
+        )
+
+    def is_today(self):
+        return datetime.now().strftime("%d/%m/%Y") == self.date
+
+    def get_id(self):
+        """Returns a unique identifier for this specific journey."""
+        return f"{self.start.crs}_{self.dest.crs}_{self.date}_{self.time}"
+
+    def get_stop_details(self, station: Station):
+        for stop in self.service_details:
+            if stop.get("tiploc") == station.tiploc:
+                return stop
+        else:
+            return None
+
+    def _resolve_uid_rid(self):
+        """Finds and assigns the UID from the local timetable file."""
+        uids = CIF_TIMETABLE.find_service_uid(self.start, self.time, self.dest, self._date)
+        uids += CIF_TIMETABLE.find_service_uid(
+            self.start, self.time, self.dest, self._date, update=True
+        )
+        for uid in uids:
+            # We trust this to be much more up to date than the CIF timetable which can have duplicates
+            # If any matching rid is found we assume this is the running service
+            rid = self._resolve_rid(uid)
+            if rid:
+                break
+        return UID(uid), rid
+
+    def _resolve_rid(self, uid):
+        if not uid:
+            return None
+        return RID(find_service_rid(uid, self.sdd))
+
+    @property
+    def date(self):
+        return self._date.strftime("%d/%m/%Y")
+
+    @property
+    def ssd(self):
+        return self._date.strftime("%Y-%m-%d")
+
+    @property
+    def sdd(self):
+        return self._date.strftime("%Y%m%d")
+
+    def check_for_update(self):
+        uids = CIF_TIMETABLE.find_service_uid(
+            self.start, self.time, self.dest, sdd=self._date, update=True
+        )
+        for uid in uids:
+            rid = self._resolve_rid(uid)
+            if rid:
+                self.uid = uid
+                self.rid = rid
+                break
+
+    def get_rtt_link(self):
+        return f"https://www.realtimetrains.co.uk/service/gb-nr:{self.uid}/{self.ssd}"
+
+    def get_nr_link(self):
+        return f"https://www.nationalrail.co.uk/live-trains/details/?sid={self.rid}&type=departures&targetCrs={self.start.crs}"
+
+
+class ServiceGroup:
+    def __init__(
+        self,
+        services: List[Service],
+    ):
+        self._logger = logging.getLogger(self.__class__.__name__)
+        self._services = services
+        self._services_by_rid = {}
+        self.lock = RLock()
+        with self.lock:
+            for service in self._services:
+                if service.rid not in self._services_by_rid:
+                    self._services_by_rid[service.rid] = [service]
+                else:
+                    self._services_by_rid[service.rid].append(service)
+
+    def __iter__(self):
+        return iter(self._services)
+
+    def __len__(self):
+        return len(self._services)
+
+    def get_services_by_rid(self, rid: RID) -> List:
+        return self._services_by_rid.get(rid, [])
+
+    def add_service(self, service: Service):
+        with self.lock:
+            self._services.append(service)
+            if service.rid not in self._services_by_rid:
+                self._services_by_rid[service.rid] = [service]
+            else:
+                self._services_by_rid[service.rid].append(service)
+            self._logger.info(
+                f"Now tracking service {service.rid}: {service.time} from {service.start.crs} to {service.dest.crs}"
+            )
+
+    def remove_service(self, service: Service):
+        with self.lock:
+            idx_to_delete = None
+            for idx, existing_service in enumerate(
+                self._services_by_rid.get(service.rid, [])
+            ):
+                if service == existing_service:
+                    idx_to_delete = idx
+            if idx_to_delete is not None:
+                del self._services_by_rid[service.rid][idx_to_delete]
+            idx_to_delete = None
+            for idx, existing_service in enumerate(self._services):
+                if service == existing_service:
+                    idx_to_delete = idx
+            if idx_to_delete is not None:
+                del self._services[idx_to_delete]
+                self._logger.info(
+                    f"Stopped tracking service {service.rid}: {service.time} from {service.start.crs} to {service.dest.crs}"
+                )
+
+    def get_next_service(self):
+        now = datetime.now()
+        future_events = []
+
+        for obj in self._services:
+            # Combine attributes and parse into a datetime object
+            dt_str = f"{obj.date} {obj.time}"
+            dt_obj = datetime.strptime(dt_str, "%d/%m/%Y %H:%M")
+
+            # Filter: Only keep if the event is now or in the future
+            if dt_obj >= now:
+                # Store the key, the object itself, and the parsed datetime for sorting
+                future_events.append((obj, dt_obj))
+
+        # Sort by the datetime object (the 3rd element in our tuple)
+        future_events.sort(key=lambda x: x[1])
+
+        # Return the first one (the nearest)
+        return future_events[0][0] if future_events else None
