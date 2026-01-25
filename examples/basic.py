@@ -110,7 +110,7 @@ def main():
 
                             late_code = service.late_reason
                             if late_code:
-                                msg_out += f"\n\nReason: {service.late_reason.reason_string(late_code)}"
+                                msg_out += f"\n\nReason: {late_code.reason_string}"
                             service.delay_notif_mins_pending = None
                             print(msg_out)
 
