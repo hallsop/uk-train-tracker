@@ -1,0 +1,28 @@
+[project]
+name = "train-tracker"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "confluent-kafka>=2.13.0",
+    "dotenv>=0.9.9",
+    "google-cloud-storage>=3.7.0",
+    "requests>=2.32.5",
+    "yappi>=1.7.3",
+]
+
+[dependency-groups]
+dev = [
+    "black>=26.1.0",
+]
+
+examples = [
+    "google-genai>=1.60.0",
+    "gspread>=6.2.1",
+    "tenacity>=9.1.2",
+    "whatsapp-api-client-python>=0.0.53",
+]
+
+[tool.setuptools.packages.find]
+include = ["uk_train_tracker*"]
