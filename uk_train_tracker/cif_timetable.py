@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from google.cloud import storage
 
+
 class CifTimetable:
     CHECK_INTERVAL = 60  # Seconds
 
@@ -43,13 +44,19 @@ class CifTimetable:
         else:
             source_blob_name = os.environ.get("GCP_TIMETABLE_UPDATE_BLOB_NAME")
             download_path = "data/timetable_update"
-        return self.download_file(source_blob_name, download_path, extract=True, is_update=is_update)
+        return self.download_file(
+            source_blob_name, download_path, extract=True, is_update=is_update
+        )
 
-    def download_file(self, source_blob_name, download_path, extract=True, is_update=False):
+    def download_file(
+        self, source_blob_name, download_path, extract=True, is_update=False
+    ):
         bucket_name = os.environ.get("GCP_BUCKET_NAME")
         service_account_path = os.environ.get("GCP_SERVICE_ACCOUNT_FILE")
         try:
-            storage_client = storage.Client.from_service_account_json(service_account_path)
+            storage_client = storage.Client.from_service_account_json(
+                service_account_path
+            )
             bucket = storage_client.bucket(bucket_name)
             blob = bucket.blob(source_blob_name)
             blob.reload()
@@ -61,7 +68,9 @@ class CifTimetable:
             if os.path.exists(target_path):
                 return target_path
 
-            self._logger.info(f"[GCP] New Timetable detected. Downloading for {folder_date}...")
+            self._logger.info(
+                f"[GCP] New Timetable detected. Downloading for {folder_date}..."
+            )
             os.makedirs(target_path, exist_ok=True)
             blob.download_to_filename(destination_file)
 
@@ -145,7 +154,9 @@ class CifTimetable:
                         # If we already found start, look for dest
                         if line[2:9] == d_tiploc_fixed:
                             matching_uids.append(current_uid.strip())
-                            current_uid = None  # Stop processing this train, we found it
+                            current_uid = (
+                                None  # Stop processing this train, we found it
+                            )
 
                 elif rtype == "LO":
                     # LO: Tiploc [2:9], Pub Dep [15:19]
@@ -170,7 +181,9 @@ class CifTimetable:
         if target_crs is None and target_tpl is None:
             raise AttributeError("One of CRS or TPL must be passed to this function")
         if target_crs is not None and target_tpl is not None:
-            raise AttributeError("Only one of CRS or TPL can be passed to this function")
+            raise AttributeError(
+                "Only one of CRS or TPL can be passed to this function"
+            )
         target_crs = target_crs.upper() if target_crs is not None else None
         target_tpl = target_tpl.upper() if target_tpl is not None else None
         cif_path = self.get_timetable(datetime.today())
@@ -194,5 +207,6 @@ class CifTimetable:
                         return crs
 
         return None
+
 
 CIF_TIMETABLE = CifTimetable()

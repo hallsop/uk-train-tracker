@@ -12,7 +12,7 @@ from typing import Callable
 from confluent_kafka import Consumer
 
 from uk_train_tracker.service_info import Service, ServiceGroup
-from uk_train_tracker.constants import KAFKA
+from uk_train_tracker.constants import DARWIN_KAFKA
 from uk_train_tracker.darwin_types import (
     Schedules,
     Schedule,
@@ -33,21 +33,23 @@ class DarwinTracker:
         self._logger = logging.getLogger(self.__class__.__name__)
         self._services = services
         kafka_config = {
-            "bootstrap.servers": KAFKA.BOOTSTRAP_SERVER,
-            "group.id": os.environ.get("KAFKA_GROUP_ID"),
-            "security.protocol": KAFKA.SECURITY_PROTOCOL,
-            "sasl.mechanism": KAFKA.SASL_MECHANISM,
-            "sasl.username": os.environ.get("KAFKA_SASL_USERNAME"),
-            "sasl.password": os.environ.get("KAFKA_SASL_PASSWORD"),
+            "bootstrap.servers": DARWIN_KAFKA.BOOTSTRAP_SERVER,
+            "group.id": os.environ.get("DARWIN_KAFKA_GROUP_ID"),
+            "security.protocol": DARWIN_KAFKA.SECURITY_PROTOCOL,
+            "sasl.mechanism": DARWIN_KAFKA.SASL_MECHANISM,
+            "sasl.username": os.environ.get("DARWIN_KAFKA_SASL_USERNAME"),
+            "sasl.password": os.environ.get("DARWIN_KAFKA_SASL_PASSWORD"),
             "ssl.ca.location": certifi.where(),
-            "auto.offset.reset": KAFKA.AUTO_OFFSET_RESET,
-            "max.poll.interval.ms": KAFKA.MAX_POLL_INTERVAL_MS,
+            "auto.offset.reset": DARWIN_KAFKA.AUTO_OFFSET_RESET,
+            "max.poll.interval.ms": DARWIN_KAFKA.MAX_POLL_INTERVAL_MS,
             "enable.auto.commit": True,
         }
 
         self._consumer = Consumer(kafka_config)
         self._consumer.subscribe(
-            [KAFKA.TOPIC_NAME], on_assign=self._on_assign, on_revoke=self._on_revoke
+            [DARWIN_KAFKA.TOPIC_NAME],
+            on_assign=self._on_assign,
+            on_revoke=self._on_revoke,
         )
 
         self._running = True
@@ -83,8 +85,10 @@ class DarwinTracker:
                 _, ts_value = msg.timestamp()
                 if ts_value > 0:
                     msg_age = (time.time() * 1000) - ts_value
-                    if msg_age > (KAFKA.MAX_MESSAGE_AGE_S * 1000):
-                        self._logger.debug(f"Skipping stale message: {msg_age/1000:.1f}s old")
+                    if msg_age > (DARWIN_KAFKA.MAX_MESSAGE_AGE_S * 1000):
+                        self._logger.debug(
+                            f"Skipping stale message: {msg_age/1000:.1f}s old"
+                        )
                         continue
 
                 loop_start = time.perf_counter()
@@ -158,11 +162,13 @@ class DarwinTracker:
 
             # MONITORING: Warn if queue is getting large (50% of maxsize)
             if q_size > (self._process_queue.maxsize * 0.5):
-                self._logger.warning(f"WARNING: Process Queue is filling up! ({q_size} messages)")
+                self._logger.warning(
+                    f"WARNING: Process Queue is filling up! ({q_size} messages)"
+                )
 
             self._last_log_time = now
 
-            if max_latency > (KAFKA.MAX_POLL_INTERVAL_MS / 1000):
+            if max_latency > (DARWIN_KAFKA.MAX_POLL_INTERVAL_MS / 1000):
                 self._logger.error("Processing time exceeds Kafka timeout!")
 
     def _update_service_with_schedule(self, service: Service, schedule: Schedule):

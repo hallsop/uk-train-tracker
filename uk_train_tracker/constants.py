@@ -6,9 +6,19 @@ class LDBSVWS_API_URLS:
     QUERY_SERVICE = "https://api1.raildata.org.uk/1010-query-services-and-service-details1_0/LDBSVWS/api/20220120"
 
 
-class KAFKA:
+class DARWIN_KAFKA:
     BOOTSTRAP_SERVER = "pkc-z3p1v0.europe-west2.gcp.confluent.cloud:9092"
     TOPIC_NAME = "prod-1010-Darwin-Train-Information-Push-Port-IIII2_0-JSON"
+    SECURITY_PROTOCOL = "SASL_SSL"
+    SASL_MECHANISM = "PLAIN"
+    AUTO_OFFSET_RESET = "earliest"
+    MAX_POLL_INTERVAL_MS = 500000
+    MAX_MESSAGE_AGE_S = 120
+
+
+class ALLOC_CONSIST_KAFKA:
+    BOOTSTRAP_SERVER = "pkc-z3p1v0.europe-west2.gcp.confluent.cloud:9092"
+    TOPIC_NAME = "prod-1033-Passenger-Train-Allocation-and-Consist-1_0"
     SECURITY_PROTOCOL = "SASL_SSL"
     SASL_MECHANISM = "PLAIN"
     AUTO_OFFSET_RESET = "earliest"

@@ -73,7 +73,9 @@ class ServiceCoordinator:
         self.send_next_train_trigger = True
 
     def run(self):
-        self._logger.info(f"Tracking {len(self.services)} services. Press Ctrl+C to exit.")
+        self._logger.info(
+            f"Tracking {len(self.services)} services. Press Ctrl+C to exit."
+        )
         try:
             while True:
                 with self.services.lock:
@@ -175,7 +177,7 @@ def main():
 
     logging.basicConfig(
         level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
 
     coordinator = ServiceCoordinator(
