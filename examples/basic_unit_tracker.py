@@ -5,6 +5,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 from uk_train_tracker.unit_info import UnitGroup, Unit
+from uk_train_tracker.allocation_consist_types import ScheduleFormation
 from uk_train_tracker.allocation_consist_tracker import AllocationConsistTracker
 
 load_dotenv()
@@ -15,19 +16,14 @@ logging.basicConfig(
 )
 
 
-def unit_detected_callback(unit: Unit):
+def unit_detected_callback(unit: Unit, formation: ScheduleFormation):
     """
     Triggered whenever the tracker processes a message involving this unit.
     Only prints if the unit is in the target list.
     """
-    current_rid = unit.current_rid
-    formation = unit.get_formation(current_rid)
-    if not formation:
-        return
-
     print(f"\n[UNIT UPDATE] Unit {unit.unit_id} detected!")
-    print(f"  Service RID: {current_rid}")
-    print(f"  Source:      {formation.src.name if formation.src else 'Unknown'}")
+    print(f"  Service UID: {formation.uid}")
+    print(f"  Origin:      {formation.start_tpl or 'Unknown'}")
     consist = [u.unit_id for u in formation.units]
     if len(consist) > 1:
         print(

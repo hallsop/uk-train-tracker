@@ -95,7 +95,10 @@ class UnitCoordinator:
 
         self.last_seen_uid = {}
 
-    def _send_unit_alert(self, unit: Unit, formation):
+    def _send_unit_alert(self, unit: Unit, formation: ScheduleFormation):
+        if not formation.service:
+            return
+
         consist_ids = [u.unit_id for u in formation.units]
 
         msg = f"🚆 *Unit Alert: {unit.unit_id}*\n"
@@ -105,14 +108,11 @@ class UnitCoordinator:
         if not existing:
             self.services.add_service(formation.service)
 
-            if formation.service:
-                try:
-                    msg += f"Service Details: {formation.service.time} from {formation.service.start.name} to {formation.service.dest.name}\n"
-                except Exception:
-                    msg += f"Service Details: {formation.service.time} from {formation.service.start.tiploc} to {formation.service.dest.tiploc}\n"
-                msg += (
-                    f"Tracking Link: {formation.service.get_rtt_link(detailed=True)}\n"
-                )
+            try:
+                msg += f"Service Details: {formation.service.time} from {formation.service.start.name} to {formation.service.dest.name}\n"
+            except Exception:
+                msg += f"Service Details: {formation.service.time} from {formation.service.start.tiploc} to {formation.service.dest.tiploc}\n"
+            msg += f"Tracking Link: {formation.service.get_rtt_link(detailed=True)}\n"
 
             if len(consist_ids) > 1:
                 others = [unit_id for unit_id in consist_ids if unit_id != unit.unit_id]

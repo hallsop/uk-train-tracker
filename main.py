@@ -15,6 +15,7 @@ from examples.utils.google_sheets import get_sheet_connection, pull, push
 from uk_train_tracker.constants import DARWIN_KAFKA
 from uk_train_tracker.darwin_types import Schedules, TrainStatus
 from uk_train_tracker.darwin_tracker import DarwinTracker
+from uk_train_tracker.service_info import ServiceGroup
 from typing import Dict
 from google import genai
 from google.genai import types
@@ -232,7 +233,7 @@ config = {
 }
 
 if __name__ == "__main__":
-    tracker = DarwinTracker([])
+    tracker = DarwinTracker(ServiceGroup([]))
     # consumer = Consumer(config)
     # consumer.subscribe([DARWIN_KAFKA.TOPIC_NAME])
 

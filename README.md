@@ -19,6 +19,8 @@ Once you have an account, you need to subscribe to the following data sources:
 Once subscribed, you will need to populate the relevant environment variables, which are listed in [.env.example](.env.example).
 For the Darwin timetables, you will need to set up a GCP bucket for these to be transferred into periodically, which can be done in the rail data marketplace (Timetable->Data Files->File Transfers). Azure and AWS are also options, but are not yet implemented in this project.
 
+The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`, `ALLOC_CONSIST_KAFKA_SASL_USERNAME`, and `ALLOC_CONSIST_KAFKA_SASL_PASSWORD`.
+
 ### Environment
 - Python environment details are outlined by [pyproject.toml](pyproject.toml)
 - For some examples, you will need to install the packages in the 'examples' dependency group

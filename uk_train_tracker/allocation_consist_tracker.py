@@ -33,7 +33,9 @@ class AllocationConsistTracker:
     def __init__(
         self,
         units: UnitGroup,
-        unit_detected_callback: Callable[[Unit, ScheduleFormation], None] = lambda x: x,
+        unit_detected_callback: Callable[[Unit, ScheduleFormation], None] = (
+            lambda _unit, _formation: None
+        ),
     ):
         self._logger = logging.getLogger(self.__class__.__name__)
         self._units = units
@@ -120,28 +122,33 @@ class AllocationConsistTracker:
                     )
 
                     msg = data_dict.get("PassengerTrainConsistMessage")
-                    if msg:
-                        # Core element seems to be the format 5R13G7249408, which seems to correspond to a UID of G72494
-                        ids = msg.get("TrainOperationalIdentification", {}).get(
-                            "TransportOperationalIdentifiers"
-                        )
-                        uids = set()
-                        for id in ids:
-                            core = id.get("Core")
-                            if core:
-                                uids.add(core[4:10])
-                        if not uids:
-                            continue
+                    if not msg:
+                        continue
 
-                        if len(uids) > 1:
-                            self._logger.warning(
-                                f"Found multiple UIDs for a service, assuming first: {[uid for uid in uids]}"
-                            )
-                        formation = ScheduleFormation(uid=UID(uids.pop()), units=[])
+                    # Core element seems to be the format 5R13G7249408, which seems to correspond to a UID of G72494
+                    ids = msg.get("TrainOperationalIdentification", {}).get(
+                        "TransportOperationalIdentifiers"
+                    )
+                    uids = []
+                    for identifier in ensure_list(ids):
+                        core = identifier.get("Core")
+                        if core:
+                            uid = core[4:10]
+                            if uid not in uids:
+                                uids.append(uid)
+                    if not uids:
+                        continue
+
+                    if len(uids) > 1:
+                        self._logger.warning(
+                            f"Found multiple UIDs for a service, assuming first: {uids}"
+                        )
+                    formation = ScheduleFormation(uid=UID(uids[0]), units=[])
 
                     # 3. Parse Allocations into UnitAllocation objects
                     allocations = msg.get("Allocation", [])
                     allocations = ensure_list(allocations)
+                    detected_units = {}
                     for alloc in allocations:
                         rg = alloc.get("ResourceGroup")
                         if rg is not None:
@@ -182,13 +189,16 @@ class AllocationConsistTracker:
                             if dt:
                                 formation.dt = datetime.fromisoformat(dt)
 
-                            # 4. Update the UnitGroup and Trigger Callback
+                            # 4. Collect tracked units for updates after the full formation is parsed
                             unit = self._units.get_unit_by_id(unit_id)
                             if unit:
-                                # work out service details as we care about this unit
-                                formation.get_service()
-                                unit.add_allocation(formation)
-                                self._unit_detected_callback(unit, formation)
+                                detected_units[unit_id] = unit
+
+                    if detected_units:
+                        formation.get_service()
+                        for unit in detected_units.values():
+                            unit.add_allocation(formation)
+                            self._unit_detected_callback(unit, formation)
 
                 except Exception as e:
                     self._logger.exception(e)

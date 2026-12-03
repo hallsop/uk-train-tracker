@@ -24,6 +24,7 @@ class Unit:
 
     def add_allocation(self, formation: ScheduleFormation):
         """Adds or updates an allocation for a specific RID."""
+        self.allocations.pop(formation.uid, None)
         self.allocations[formation.uid] = formation
 
     def get_formation(self, uid: UID) -> Optional[ScheduleFormation]:
@@ -46,7 +47,6 @@ class UnitGroup:
     def get_unit_by_id(self, unit_id: str) -> Optional[Unit]:
         """Fetches a unit from the tracked group."""
         with self.lock:
-            return Unit(unit_id)
             return self._units.get(unit_id)
 
     def add_unit(self, unit: Unit):
