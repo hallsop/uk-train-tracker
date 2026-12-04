@@ -33,3 +33,8 @@ These can require additional environment variables to be set if using google she
 ```
 python examples/file_and_slack_units.py --units_file units.txt --slack_channel C0123456789
 ```
+
+[sheets_whatsapp_and_file_slack_units.py](examples/sheets_whatsapp_and_file_slack_units.py) combines the Google Sheets/WhatsApp and file/Slack examples using a **single Kafka consumer**, for when only one consumer group is available (running two trackers with the same group ID would split messages between them). Units from the sheet alert to WhatsApp, units from the file alert to Slack (a unit in both alerts to both):
+```
+python examples/sheets_whatsapp_and_file_slack_units.py --spreadsheet_name "My Sheet" --sheet_name Units --whatsapp_number 447700900000 --units_file units.txt --slack_channel C0123456789
+```
