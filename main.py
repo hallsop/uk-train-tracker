@@ -11,7 +11,6 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from confluent_kafka import Consumer
 from whatsapp_api_client_python import API as WhatsAppAPI
-from examples.utils.google_sheets import get_sheet_connection, pull, push
 from uk_train_tracker.constants import DARWIN_KAFKA
 from uk_train_tracker.darwin_types import Schedules, TrainStatus
 from uk_train_tracker.darwin_tracker import DarwinTracker
@@ -35,7 +34,6 @@ load_dotenv()
 services = {}
 services_lock = threading.Lock()
 message_queue = queue.Queue()
-wks = None
 
 # --- Background Workers ---
 global chat, current_seed
@@ -149,50 +147,6 @@ def message_worker(greenAPI, geminiClient):
     print("[Worker] Message queue drained and worker stopped.")
 
 
-def sync_worker(interval=60):
-    """
-    Background thread for Google Sheets I/O.
-    Refactored to release the lock during slow network calls.
-    """
-    global services
-    while True:
-        time.sleep(interval)
-        try:
-            print("[Sync] Checking for updates in Google Sheets...")
-
-            # 1. Take a snapshot of current services to pass to pull()
-            # while the lock is OPEN.
-            with services_lock:
-                current_list = list(services.values())
-            # 2. PERFORM SLOW NETWORK I/O OUTSIDE THE LOCK (10-30s)
-            # This allows the main thread to keep processing Kafka messages.
-            new_services_list = pull(wks, current_list)
-
-            # 3. Create the new dictionary outside the lock
-            new_services_dict = {s.rid: s for s in new_services_list}
-
-            # 4. Re-acquire lock only to update the global reference
-            with services_lock:
-                # We check for changes to decide if we need to push back
-                has_changed = len(new_services_dict) != len(services) or any(
-                    rid not in services for rid in new_services_dict
-                )
-
-                # Update the main state
-                services = new_services_dict
-                final_list = list(services.values())
-
-            if has_changed:
-                print("[Sync] Change detected. Updating sheet...")
-                # 5. Push is also slow, keep it outside the lock
-                push(wks, final_list)
-            else:
-                print("[Sync] No changes found.")
-
-        except Exception as e:
-            print(f"[Sync Error] {e}")
-
-
 def send_message(msg, debug=False, seed=None):
     """Helper to queue messages for the background worker."""
     message_queue.put((msg, debug, seed))
@@ -239,19 +193,10 @@ if __name__ == "__main__":
 
     # greenAPI = WhatsAppAPI.GreenAPI(os.environ.get('WHATSAPP_INSTANCE_ID'), os.environ.get('WHATSAPP_API_TOKEN'))
 
-    # # Initial Sync (Blocking once at startup is okay)
-    # wks = get_sheet_connection(os.environ.get('GOOGLE_SHEET_FILE'), os.environ.get('GOOGLE_SHEET_WORKSHEET'))
-    # initial_services = []
-    # services = {s.rid: s for s in initial_services}
-    # push(wks, list(services.values()))
-
     # geminiClient = genai.Client(api_key=os.environ.get('GEMINI_API_KEY'))
 
     # Start Background Threads
-    # 1. Sync Worker: Can remain daemon (killable safely)
-    # threading.Thread(target=sync_worker, daemon=True).start()
-
-    # 2. Message Worker: NOT daemon, we need to join it later
+    # Message Worker: NOT daemon, we need to join it later
     # msg_thread = threading.Thread(target=message_worker, args=(greenAPI,geminiClient,))
     # msg_thread.start()
 
