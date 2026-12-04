@@ -27,4 +27,9 @@ The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`,
 
 ## Examples
 Examples of how to use the tracker are shown in [examples](examples).
-These can require additional environment variables to be set if using google sheets and/or whatsapp integrations.
+These can require additional environment variables to be set if using google sheets, whatsapp and/or slack integrations.
+
+[file_and_slack_units.py](examples/file_and_slack_units.py) tracks units listed in a local text file (see [units.txt.example](examples/units.txt.example)) and posts alerts to Slack. It needs `SLACK_BOT_TOKEN` (a bot token with the `chat:write` scope, with the bot invited to the channel):
+```
+python examples/file_and_slack_units.py --units_file units.txt --slack_channel C0123456789
+```

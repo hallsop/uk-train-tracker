@@ -1,0 +1,4 @@
+# One unit number per line. Lines starting with '#' are ignored.
+# This file is re-read every 60 seconds, so units can be added/removed live.
+390001
+800101
