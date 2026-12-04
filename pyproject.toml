@@ -21,6 +21,7 @@ dev = [
 examples = [
     "google-genai>=1.60.0",
     "gspread>=6.2.1",
+    "slack-sdk>=3.33.0",
     "tenacity>=9.1.2",
     "whatsapp-api-client-python>=0.0.53",
 ]
