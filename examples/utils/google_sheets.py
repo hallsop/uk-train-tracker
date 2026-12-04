@@ -133,7 +133,9 @@ class GoogleSheet:
                     )
         if updates:
             self._worksheet.batch_update(updates, value_input_option="USER_ENTERED")
-            self._logger.info(f"Sheet updated successfully. Synced {len(updates)} rows.")
+            self._logger.info(
+                f"Sheet updated successfully. Synced {len(updates)} rows."
+            )
         else:
             self._logger.debug("No updates needed or no matching rows found.")
 

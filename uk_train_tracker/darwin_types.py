@@ -470,6 +470,7 @@ class TrainStatusLocationType:
     late_reason: Optional[LateReason] = None
     suppr: bool = False
     detachFront: bool = False
+    uncertainty: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: dict):

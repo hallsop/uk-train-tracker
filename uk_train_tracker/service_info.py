@@ -96,7 +96,9 @@ class Service:
 
     def _resolve_uid_rid(self):
         """Finds and assigns the UID from the local timetable file."""
-        uids = CIF_TIMETABLE.find_service_uid(self.start, self.time, self.dest, self._date)
+        uids = CIF_TIMETABLE.find_service_uid(
+            self.start, self.time, self.dest, self._date
+        )
         uids += CIF_TIMETABLE.find_service_uid(
             self.start, self.time, self.dest, self._date, update=True
         )
@@ -136,8 +138,11 @@ class Service:
                 self.rid = rid
                 break
 
-    def get_rtt_link(self):
-        return f"https://www.realtimetrains.co.uk/service/gb-nr:{self.uid}/{self.ssd}"
+    def get_rtt_link(self, detailed=False):
+        link = f"https://www.realtimetrains.co.uk/service/gb-nr:{self.uid}/{self.ssd}"
+        if detailed:
+            link += "/detailed"
+        return link
 
     def get_nr_link(self):
         return f"https://www.nationalrail.co.uk/live-trains/details/?sid={self.rid}&type=departures&targetCrs={self.start.crs}"
