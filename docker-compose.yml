@@ -17,9 +17,10 @@ services:
     restart: unless-stopped
 
   # Pub crawl bot: trains + its own WhatsApp number + Gemini + Google Sheets.
-  # No Kafka credentials - it only ever talks to kafka-relay. Add
-  # "--include_allocation_data" to the command to enrich departure alerts
-  # with unit number/coach count/toilet info (see README).
+  # No Kafka credentials - it only ever talks to kafka-relay. Departure
+  # alerts are enriched with unit number/coach count/toilet info by default
+  # (see README); add "--no-include_allocation_data" to the command to
+  # disable it.
   pub-crawl-bot:
     build: .
     command:

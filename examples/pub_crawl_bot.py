@@ -131,11 +131,13 @@ def main():
     parser.add_argument("--kafka_relay_port", type=int, default=8765)
     parser.add_argument(
         "--include_allocation_data",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=True,
         help=(
             "Enrich departure alerts with unit number/coach count/toilet "
             "info from the Allocation & Consist feed, looked up by service "
-            "UID (best-effort - requires ALLOC_CONSIST_KAFKA_* creds). When "
+            "UID (best-effort - requires ALLOC_CONSIST_KAFKA_* creds). On "
+            "by default; use --no-include_allocation_data to disable. When "
             "not using --kafka_relay_host, this opens one extra Kafka "
             "connection shared with the Darwin feed."
         ),
