@@ -1,5 +1,6 @@
 import os
 import logging
+import shutil
 import time
 import zipfile
 from datetime import datetime, timedelta
@@ -64,9 +65,25 @@ class CifTimetable:
             folder_date = self.get_target_date_from_blob(blob, is_update=is_update)
             target_path = os.path.join(download_path, folder_date)
             destination_file = os.path.join(target_path, source_blob_name)
+            generation_marker = os.path.join(target_path, ".generation")
 
             if os.path.exists(target_path):
-                return target_path
+                if not is_update:
+                    # Full timetable blobs are uploaded once a day and don't
+                    # change afterwards, so a per-day folder existing is
+                    # enough to know we have the right content.
+                    return target_path
+                # Update (CFA) blobs get overwritten in place multiple times
+                # a day with new amendments, so only skip the download if
+                # we've already fetched this exact blob generation.
+                if os.path.exists(generation_marker):
+                    with open(generation_marker) as f:
+                        if f.read().strip() == str(blob.generation):
+                            return target_path
+                self._logger.info(
+                    f"[GCP] Update timetable changed for {folder_date}, re-downloading..."
+                )
+                shutil.rmtree(target_path)
 
             self._logger.info(
                 f"[GCP] New Timetable detected. Downloading for {folder_date}..."
@@ -78,6 +95,10 @@ class CifTimetable:
                 with zipfile.ZipFile(destination_file, "r") as zip_ref:
                     zip_ref.extractall(target_path)
                 os.remove(destination_file)
+
+            if is_update:
+                with open(generation_marker, "w") as f:
+                    f.write(str(blob.generation))
 
             return target_path
         except Exception as e:
@@ -95,7 +116,11 @@ class CifTimetable:
 
         cif_path = os.path.join("data", base_dir, date.strftime("%Y%m%d"))
 
-        if not os.path.exists(cif_path):
+        if update or not os.path.exists(cif_path):
+            # Update (CFA) blobs get overwritten in place multiple times a
+            # day, so unlike the full timetable we must keep re-checking
+            # GCP even once we already have a local copy for today (the
+            # CHECK_INTERVAL throttle in sync_with_gcp keeps this cheap).
             self.sync_with_gcp(is_update=update)
 
         return Path(cif_path)
