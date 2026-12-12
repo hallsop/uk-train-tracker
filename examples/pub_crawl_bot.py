@@ -97,13 +97,13 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         )
         if not self.chat:
             self.chat = self.client.chats.create(
-                model="gemini-3.8-flash",
+                model="gemini-3.8-flash-lite",
                 config=types.GenerateContentConfig(
                     system_instruction=sys_instr,
                     temperature=1.1,
                     max_output_tokens=500,
                     # This is a simple text-restyling task with no need for
-                    # extended reasoning - gemini-3.8-flash defaults to
+                    # extended reasoning - gemini-3.8-flash-lite defaults to
                     # automatic "thinking", which both slows responses down
                     # considerably and can eat into max_output_tokens,
                     # truncating the actual reply.
