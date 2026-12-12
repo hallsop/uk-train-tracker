@@ -95,11 +95,13 @@ class UnitCoordinator:
         self.services = ServiceGroup([])
 
         # 2. Setup WhatsApp
-        # Uses its own WhatsApp instance/number (UNIT_WHATSAPP_*) so this can
-        # run as a fully independent bot from the pub crawl tracker.
+        # Uses the shared Green API instance/token (one WhatsApp sending
+        # account can message any number of target numbers) but its own
+        # target number, so this can run as a fully independent bot from
+        # the pub crawl tracker.
         self.messenger = messenger or WhatsappMessenger(
-            instance_id=os.environ.get("UNIT_WHATSAPP_INSTANCE_ID"),
-            api_token=os.environ.get("UNIT_WHATSAPP_API_TOKEN"),
+            instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
+            api_token=os.environ.get("WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
         )
 
