@@ -67,8 +67,13 @@ class Service:
         dest = Station.from_crs(data["DEST"])
         date = datetime.strptime(data["DATE"], "%d/%m/%Y")
         time = DarwinTime(data["TIME"])
-        uid = UID(data.get("UID")) if data.get("UID") else None
-        rid = RID(data.get("RID")) if data.get("RID") else None
+        # Sheet cells can hold the literal text "None" from an older buggy
+        # write (or a user clearing the cell to that text); treat it the
+        # same as blank so it doesn't get stuck/re-written forever.
+        uid_value = data.get("UID")
+        uid = UID(uid_value) if uid_value and str(uid_value) != "None" else None
+        rid_value = data.get("RID")
+        rid = RID(rid_value) if rid_value and str(rid_value) != "None" else None
         platform = data.get("PLATFORM", None)
         return cls(
             start=start,

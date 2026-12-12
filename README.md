@@ -22,18 +22,14 @@ For the Darwin timetables, you will need to set up a GCP bucket for these to be 
 The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`, `ALLOC_CONSIST_KAFKA_SASL_USERNAME`, and `ALLOC_CONSIST_KAFKA_SASL_PASSWORD`.
 
 ### Running multiple trackers in parallel
-Rail Data Marketplace Kafka only allows a single active consumer connection per account, so two trackers can't each open their own `Consumer`. There are two ways to deal with this, depending on how isolated you want the trackers to be.
-
-**Simple mode: one process, shared connection.** Construct a single `uk_train_tracker.kafka_feed.SharedKafkaConsumer` subscribed to every topic you need, and pass it as `feed=` to each tracker/coordinator instead of letting each one open its own connection. See [examples/pub_crawl_with_units.py](examples/pub_crawl_with_units.py) for a worked example. Good for trying things out, but a crash or restart of one tracker takes the other down with it, and both share one WhatsApp number/process.
-
-**Independent processes: a Kafka relay.** For the pub crawl bot and the unit allocation tracker to run as fully separate, independently restartable processes/containers (e.g. with their own WhatsApp numbers and crash isolation), run `python -m uk_train_tracker.kafka_relay` once as a small always-on service. It owns the one real Kafka connection and re-broadcasts every message over a plain TCP connection (`KAFKA_RELAY_HOST`/`KAFKA_RELAY_PORT`, no external dependencies - stdlib sockets only) to any number of client processes. Each tracker script then points at the relay instead of Kafka directly, e.g.:
+Rail Data Marketplace Kafka only allows a single active consumer connection per account, so the pub crawl bot and the unit allocation tracker can't each open their own `Consumer`. Instead, run `python -m uk_train_tracker.kafka_relay` once as a small always-on service. It owns the one real Kafka connection and re-broadcasts every message over a plain TCP connection (`KAFKA_RELAY_HOST`/`KAFKA_RELAY_PORT`, no external dependencies - stdlib sockets only) to any number of client processes. Each tracker script then points at the relay instead of Kafka directly, e.g.:
 
 ```sh
 python examples/pub_crawl_bot.py --kafka_relay_host localhost ... # no Kafka creds needed
 python examples/google_sheets_and_whataspp_units.py --kafka_relay_host localhost ... # different WhatsApp number
 ```
 
-Under the hood this uses `uk_train_tracker.relay_feed.RelayFeedConsumer`, which exposes the same `register_handler(topic, handler)` interface as `SharedKafkaConsumer`, so trackers don't need to know or care whether they're fed directly from Kafka or via the relay. This is the architecture used by the provided `docker-compose.yml` (see below) and is the recommended way to run the pub crawl bot and unit tracker side by side in production, since only the relay service needs the real Kafka credentials.
+Under the hood this uses `uk_train_tracker.relay_feed.RelayFeedConsumer`, which exposes the same `register_handler(topic, handler)` interface as `uk_train_tracker.kafka_feed.SharedKafkaConsumer` (the thing `kafka_relay` uses internally to own the real connection), so trackers don't need to know or care whether they're fed directly from Kafka or via the relay. This lets the pub crawl bot and unit tracker run as fully separate, independently restartable processes/containers - each with its own WhatsApp number and only the credentials it actually needs - which is exactly what the provided `docker-compose.yml` does (see below).
 
 ### Environment
 - Python environment details are outlined by [pyproject.toml](pyproject.toml)
@@ -57,15 +53,4 @@ This runs three independent services, each restartable/deployable on its own, wi
 - `unit-tracker`: the physical unit allocation tracker (a *different* WhatsApp number + Sheets creds, no Kafka or Gemini creds).
 
 Fill in `PUB_CRAWL_SPREADSHEET_NAME`/`PUB_CRAWL_SHEET_NAME`/`PUB_CRAWL_WHATSAPP_NUMBER` and `UNIT_TRACKER_SPREADSHEET_NAME`/`UNIT_TRACKER_SHEET_NAME`/`UNIT_TRACKER_WHATSAPP_NUMBER` in `.env` for the two trackers' target sheets/numbers.
-
-If you'd rather run a single simpler example directly (no relay, no isolation - see "Simple mode" above), use the `simple` profile's `app` service, which gets the full `.env` (including Kafka creds):
-
-```sh
-docker compose --profile simple run --rm app examples/pub_crawl_with_units.py \
-  --service_spreadsheet_name "Pub Crawl" --service_sheet_name Services \
-  --unit_spreadsheet_name "Pub Crawl" --unit_sheet_name Units \
-  --whatsapp_number 447...@c.us
-```
-
-Swap the script/arguments in the `command` to run any other example.
 

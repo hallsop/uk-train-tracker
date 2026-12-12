@@ -70,14 +70,3 @@ services:
       - kafka-relay
     restart: unless-stopped
 
-  # Ad hoc single-process "simple mode" (see README): runs any example
-  # directly with the full .env, including Kafka creds. Not started by
-  # `docker compose up`; invoke explicitly with `docker compose run app ...`.
-  app:
-    build: .
-    profiles: ["simple"]
-    env_file:
-      - .env
-    volumes:
-      - ./service_account.json:/app/service_account.json:ro
-    command: ["main.py"]
