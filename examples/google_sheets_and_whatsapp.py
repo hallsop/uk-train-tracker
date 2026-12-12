@@ -258,19 +258,27 @@ class ServiceCoordinator:
     def _check_internal_state(self):
         """
         Builds a full raw snapshot of every tracked service and, if it
-        differs from the last snapshot taken, logs it locally (always) and
-        sends it to the debug WhatsApp number (only if
-        ``debug_internal_state`` was enabled).
+        differs from the last snapshot taken, logs the full snapshot
+        locally (always) and sends just the per-service lines that were
+        added/changed/removed to the debug WhatsApp number (only if
+        ``debug_internal_state`` was enabled) - the full dump is too long
+        for a WhatsApp message.
         """
-        snapshot = "\n".join(
-            self._format_service_debug(s) for s in self.services
-        )
+        old_lines = self._last_state_snapshot.splitlines() if self._last_state_snapshot else []
+        new_lines = [self._format_service_debug(s) for s in self.services]
+        snapshot = "\n".join(new_lines)
         if snapshot == self._last_state_snapshot:
             return
         self._last_state_snapshot = snapshot
         self._logger.info(f"Internal state changed:\n{snapshot}")
         if self._debug_internal_state and self.debug_messenger is not None:
-            self.debug_messenger.send_message(f"[STATE]\n{snapshot}")
+            old_set, new_set = set(old_lines), set(new_lines)
+            diff_lines = [f"- {line}" for line in old_lines if line not in new_set]
+            diff_lines += [f"+ {line}" for line in new_lines if line not in old_set]
+            if diff_lines:
+                self.debug_messenger.send_message(
+                    "[STATE DIFF]\n" + "\n".join(diff_lines)
+                )
 
     def _send_departure_alert(self, service: TrackedService, mins: int):
         status = "will depart" if service.estimated_dep else "is scheduled to depart"
