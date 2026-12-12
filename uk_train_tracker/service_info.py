@@ -113,7 +113,8 @@ class Service:
     def _resolve_rid(self, uid):
         if not uid:
             return None
-        return RID(find_service_rid(uid, self.sdd))
+        found_rid = find_service_rid(uid, self.sdd)
+        return RID(found_rid) if found_rid else None
 
     @property
     def date(self):

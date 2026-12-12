@@ -9,7 +9,7 @@ from typing import Callable, Dict, List
 
 from confluent_kafka import Consumer, Message
 
-from uk_train_tracker.constants import RAIL_DATA_KAFKA
+from uk_train_tracker.constants import DARWIN_KAFKA
 
 
 class SharedKafkaConsumer:
@@ -26,6 +26,11 @@ class SharedKafkaConsumer:
     Handlers are called from the polling thread with the raw ``Message``, so
     they should do minimal work (e.g. decode + push onto their own processing
     queue) rather than block.
+
+    Reuses the same SASL credentials as ``DarwinTracker`` (Rail Data
+    Marketplace Kafka accounts share one set of credentials across topics),
+    so no extra environment variables are needed beyond the existing
+    ``DARWIN_KAFKA_GROUP_ID``/``DARWIN_KAFKA_SASL_USERNAME``/``DARWIN_KAFKA_SASL_PASSWORD``.
     """
 
     def __init__(self, topics: List[str]):
@@ -34,15 +39,15 @@ class SharedKafkaConsumer:
         self._handlers: Dict[str, Callable[[Message], None]] = {}
 
         kafka_config = {
-            "bootstrap.servers": RAIL_DATA_KAFKA.BOOTSTRAP_SERVER,
-            "group.id": os.environ.get("RAIL_DATA_KAFKA_GROUP_ID"),
-            "security.protocol": RAIL_DATA_KAFKA.SECURITY_PROTOCOL,
-            "sasl.mechanism": RAIL_DATA_KAFKA.SASL_MECHANISM,
-            "sasl.username": os.environ.get("RAIL_DATA_KAFKA_SASL_USERNAME"),
-            "sasl.password": os.environ.get("RAIL_DATA_KAFKA_SASL_PASSWORD"),
+            "bootstrap.servers": DARWIN_KAFKA.BOOTSTRAP_SERVER,
+            "group.id": os.environ.get("DARWIN_KAFKA_GROUP_ID"),
+            "security.protocol": DARWIN_KAFKA.SECURITY_PROTOCOL,
+            "sasl.mechanism": DARWIN_KAFKA.SASL_MECHANISM,
+            "sasl.username": os.environ.get("DARWIN_KAFKA_SASL_USERNAME"),
+            "sasl.password": os.environ.get("DARWIN_KAFKA_SASL_PASSWORD"),
             "ssl.ca.location": certifi.where(),
-            "auto.offset.reset": RAIL_DATA_KAFKA.AUTO_OFFSET_RESET,
-            "max.poll.interval.ms": RAIL_DATA_KAFKA.MAX_POLL_INTERVAL_MS,
+            "auto.offset.reset": DARWIN_KAFKA.AUTO_OFFSET_RESET,
+            "max.poll.interval.ms": DARWIN_KAFKA.MAX_POLL_INTERVAL_MS,
             "enable.auto.commit": True,
         }
 
@@ -83,7 +88,7 @@ class SharedKafkaConsumer:
                 _, ts_value = msg.timestamp()
                 if ts_value > 0:
                     msg_age = (time.time() * 1000) - ts_value
-                    if msg_age > (RAIL_DATA_KAFKA.MAX_MESSAGE_AGE_S * 1000):
+                    if msg_age > (DARWIN_KAFKA.MAX_MESSAGE_AGE_S * 1000):
                         self._logger.debug(
                             f"Skipping stale message: {msg_age/1000:.1f}s old"
                         )
@@ -118,7 +123,7 @@ class SharedKafkaConsumer:
             )
             self._last_log_time = now
 
-            if max_latency > (RAIL_DATA_KAFKA.MAX_POLL_INTERVAL_MS / 1000):
+            if max_latency > (DARWIN_KAFKA.MAX_POLL_INTERVAL_MS / 1000):
                 self._logger.error("Processing time exceeds Kafka timeout!")
 
     def _on_assign(self, consumer, partitions):

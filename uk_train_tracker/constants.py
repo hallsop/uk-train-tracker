@@ -24,18 +24,3 @@ class ALLOC_CONSIST_KAFKA:
     AUTO_OFFSET_RESET = "earliest"
     MAX_POLL_INTERVAL_MS = 500000
     MAX_MESSAGE_AGE_S = 120
-
-
-class RAIL_DATA_KAFKA:
-    """
-    Shared connection details for a single consumer that subscribes to
-    multiple Rail Data Marketplace Kafka topics (e.g. Darwin + Alloc/Consist)
-    using one underlying connection/consumer group.
-    """
-
-    BOOTSTRAP_SERVER = "pkc-z3p1v0.europe-west2.gcp.confluent.cloud:9092"
-    SECURITY_PROTOCOL = "SASL_SSL"
-    SASL_MECHANISM = "PLAIN"
-    AUTO_OFFSET_RESET = "earliest"
-    MAX_POLL_INTERVAL_MS = 500000
-    MAX_MESSAGE_AGE_S = 120
