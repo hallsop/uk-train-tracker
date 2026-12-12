@@ -107,13 +107,14 @@ class Service:
         uids += CIF_TIMETABLE.find_service_uid(
             self.start, self.time, self.dest, self._date, update=True
         )
+        uid, rid = None, None
         for uid in uids:
             # We trust this to be much more up to date than the CIF timetable which can have duplicates
             # If any matching rid is found we assume this is the running service
             rid = self._resolve_rid(uid)
             if rid:
                 break
-        return UID(uid), rid
+        return (UID(uid) if uid else None), rid
 
     def _resolve_rid(self, uid):
         if not uid:

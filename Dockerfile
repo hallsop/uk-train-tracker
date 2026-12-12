@@ -25,4 +25,6 @@ COPY . .
 RUN uv sync --group examples
 
 ENTRYPOINT ["python"]
-CMD ["main.py"]
+# No sensible default - docker-compose.yml (and any other run config) always
+# overrides this with the actual example script to run.
+CMD ["examples/pub_crawl_bot.py"]
