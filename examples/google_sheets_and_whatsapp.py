@@ -264,6 +264,7 @@ class ServiceCoordinator:
         ``debug_internal_state`` was enabled) - the full dump is too long
         for a WhatsApp message.
         """
+        is_first_check = self._last_state_snapshot is None
         old_lines = self._last_state_snapshot.splitlines() if self._last_state_snapshot else []
         new_lines = [self._format_service_debug(s) for s in self.services]
         snapshot = "\n".join(new_lines)
@@ -271,7 +272,12 @@ class ServiceCoordinator:
             return
         self._last_state_snapshot = snapshot
         self._logger.info(f"Internal state changed:\n{snapshot}")
-        if self._debug_internal_state and self.debug_messenger is not None:
+        # Skip sending a diff on the very first check: every tracked service
+        # would show up as "added", which is really just the whole state
+        # dump in disguise (and can be large enough to exceed WhatsApp's
+        # message length limit). Only the baseline is recorded here; later
+        # changes are reported as real diffs.
+        if self._debug_internal_state and self.debug_messenger is not None and not is_first_check:
             old_set, new_set = set(old_lines), set(new_lines)
             diff_lines = [f"- {line}" for line in old_lines if line not in new_set]
             diff_lines += [f"+ {line}" for line in new_lines if line not in old_set]

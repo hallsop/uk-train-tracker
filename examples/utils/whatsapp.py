@@ -4,6 +4,11 @@ from threading import Thread
 from queue import Queue
 from whatsapp_api_client_python import API as WhatsAppAPI
 
+# Green API rejects any message over 20000 characters with a 400. Stay
+# comfortably under that so we never fail to deliver (and never cause a
+# feedback loop via WhatsAppLogHandler reporting that failure).
+MAX_MESSAGE_LENGTH = 15000
+
 
 class WhatsappMessenger:
     def __init__(
@@ -31,9 +36,12 @@ class WhatsappMessenger:
                 self._message_queue.task_done()
                 break
             self._logger.info(f"Received message: {msg}")
-            msg = self.pre_message_processor(msg)
+            msg = str(self.pre_message_processor(msg))
+            if len(msg) > MAX_MESSAGE_LENGTH:
+                omitted = len(msg) - MAX_MESSAGE_LENGTH
+                msg = msg[:MAX_MESSAGE_LENGTH] + f"\n...[truncated, {omitted} chars omitted]"
             self._logger.info(f"Sending message: {msg}")
-            self.greenAPI.sending.sendMessage(self._target_number, str(msg))
+            self.greenAPI.sending.sendMessage(self._target_number, msg)
         self._logger.info("[Worker] Message queue drained and worker stopped.")
 
     def send_message(self, msg):
