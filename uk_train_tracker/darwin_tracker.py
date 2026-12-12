@@ -7,12 +7,13 @@ import time
 from collections import deque
 from queue import Queue, Empty, Full
 from threading import Thread
-from typing import Callable
+from typing import Callable, Optional
 
 from confluent_kafka import Consumer
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.constants import DARWIN_KAFKA
+from uk_train_tracker.kafka_feed import SharedKafkaConsumer
 from uk_train_tracker.darwin_types import (
     Schedules,
     Schedule,
@@ -29,36 +30,20 @@ class DarwinTracker:
         cancel_callback: Callable[[Service], None] = lambda x: x,
         departed_callback: Callable[[Service], None] = lambda x: x,
         arrived_callback: Callable[[Service], None] = lambda x: x,
+        feed: Optional[SharedKafkaConsumer] = None,
     ):
+        """
+        If ``feed`` is provided, this tracker registers itself with the
+        given ``SharedKafkaConsumer`` instead of opening its own Kafka
+        connection, allowing it to run alongside other trackers (e.g.
+        ``AllocationConsistTracker``) on a single shared consumer/connection.
+        """
         self._logger = logging.getLogger(self.__class__.__name__)
         self._services = services
-        kafka_config = {
-            "bootstrap.servers": DARWIN_KAFKA.BOOTSTRAP_SERVER,
-            "group.id": os.environ.get("DARWIN_KAFKA_GROUP_ID"),
-            "security.protocol": DARWIN_KAFKA.SECURITY_PROTOCOL,
-            "sasl.mechanism": DARWIN_KAFKA.SASL_MECHANISM,
-            "sasl.username": os.environ.get("DARWIN_KAFKA_SASL_USERNAME"),
-            "sasl.password": os.environ.get("DARWIN_KAFKA_SASL_PASSWORD"),
-            "ssl.ca.location": certifi.where(),
-            "auto.offset.reset": DARWIN_KAFKA.AUTO_OFFSET_RESET,
-            "max.poll.interval.ms": DARWIN_KAFKA.MAX_POLL_INTERVAL_MS,
-            "enable.auto.commit": True,
-        }
-
-        self._consumer = Consumer(kafka_config)
-        self._consumer.subscribe(
-            [DARWIN_KAFKA.TOPIC_NAME],
-            on_assign=self._on_assign,
-            on_revoke=self._on_revoke,
-        )
+        self._feed = feed
 
         self._running = True
         self._process_queue = Queue(maxsize=10000)
-
-        self._consumer_thread = Thread(name="Kafka", target=self._do_update)
-        self._process_thread = Thread(
-            name="Darwin Message Processing", target=self._do_process
-        )
 
         self._latencies = deque(maxlen=100)
         self._last_log_time = time.time()
@@ -69,8 +54,50 @@ class DarwinTracker:
         self._departed_callback = departed_callback
         self._arrived_callback = arrived_callback
 
-        self._consumer_thread.start()
+        self._process_thread = Thread(
+            name="Darwin Message Processing", target=self._do_process
+        )
+
+        if self._feed is not None:
+            self._consumer = None
+            self._consumer_thread = None
+            self._feed.register_handler(DARWIN_KAFKA.TOPIC_NAME, self._handle_message)
+        else:
+            kafka_config = {
+                "bootstrap.servers": DARWIN_KAFKA.BOOTSTRAP_SERVER,
+                "group.id": os.environ.get("DARWIN_KAFKA_GROUP_ID"),
+                "security.protocol": DARWIN_KAFKA.SECURITY_PROTOCOL,
+                "sasl.mechanism": DARWIN_KAFKA.SASL_MECHANISM,
+                "sasl.username": os.environ.get("DARWIN_KAFKA_SASL_USERNAME"),
+                "sasl.password": os.environ.get("DARWIN_KAFKA_SASL_PASSWORD"),
+                "ssl.ca.location": certifi.where(),
+                "auto.offset.reset": DARWIN_KAFKA.AUTO_OFFSET_RESET,
+                "max.poll.interval.ms": DARWIN_KAFKA.MAX_POLL_INTERVAL_MS,
+                "enable.auto.commit": True,
+            }
+
+            self._consumer = Consumer(kafka_config)
+            self._consumer.subscribe(
+                [DARWIN_KAFKA.TOPIC_NAME],
+                on_assign=self._on_assign,
+                on_revoke=self._on_revoke,
+            )
+            self._consumer_thread = Thread(name="Kafka", target=self._do_update)
+            self._consumer_thread.start()
+
         self._process_thread.start()
+
+    def _handle_message(self, msg):
+        """Decode a raw Darwin Kafka message and enqueue it for processing."""
+        envelope = json.loads(msg.value().decode("utf-8"))
+        payload = json.loads(envelope.get("bytes", "{}"))
+        uR = payload.get("uR", {})
+
+        if any(k in uR for k in ("schedule", "trainAlert", "TS")):
+            try:
+                self._process_queue.put(uR, timeout=0.05)
+            except Full:
+                self._logger.error("Process Queue is FULL. Dropping message")
 
     def _do_update(self):
         try:
@@ -93,15 +120,7 @@ class DarwinTracker:
 
                 loop_start = time.perf_counter()
 
-                envelope = json.loads(msg.value().decode("utf-8"))
-                payload = json.loads(envelope.get("bytes", "{}"))
-                uR = payload.get("uR", {})
-
-                if any(k in uR for k in ("schedule", "trainAlert", "TS")):
-                    try:
-                        self._process_queue.put(uR, timeout=0.05)
-                    except Full:
-                        self._logger.error("Process Queue is FULL. Dropping message")
+                self._handle_message(msg)
 
                 duration = time.perf_counter() - loop_start
                 self._latencies.append(duration)
@@ -229,6 +248,7 @@ class DarwinTracker:
     def teardown(self):
         self._logger.info("Shutting down DarwinTracker...")
         self._running = False
-        self._consumer_thread.join(timeout=5)
+        if self._consumer_thread is not None:
+            self._consumer_thread.join(timeout=5)
         self._process_thread.join(timeout=5)
         self._logger.info("Kafka torn down successfully")

@@ -7,6 +7,7 @@ from typing import Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.darwin_tracker import DarwinTracker
+from uk_train_tracker.kafka_feed import SharedKafkaConsumer
 from utils.google_sheets import GoogleSheet
 from utils.whatsapp import WhatsappMessenger
 from dotenv import load_dotenv
@@ -35,8 +36,22 @@ class TrackedService(Service):
 
 
 class ServiceCoordinator:
-    def __init__(self, spreadsheet: str, sheet_name: str, whatsapp_num: str):
+    def __init__(
+        self,
+        spreadsheet: str,
+        sheet_name: str,
+        whatsapp_num: str,
+        feed: Optional[SharedKafkaConsumer] = None,
+        messenger: Optional[WhatsappMessenger] = None,
+    ):
+        """
+        ``feed`` and ``messenger`` can be supplied to share a single Kafka
+        connection and/or WhatsApp chat with other coordinators (e.g. a
+        ``UnitCoordinator``) so multiple trackers can run in parallel. If
+        omitted, this coordinator creates and owns its own instances.
+        """
         self._logger = logging.getLogger(self.__class__.__name__)
+        self._owns_messenger = messenger is None
         self.services: ServiceGroup = ServiceGroup([])
         self.sheet = GoogleSheet(
             spreadsheet_name=spreadsheet,
@@ -44,7 +59,7 @@ class ServiceCoordinator:
             services=self.services,
             service_class=TrackedService,
         )
-        self.messenger = WhatsappMessenger(
+        self.messenger = messenger or WhatsappMessenger(
             instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
             api_token=os.environ.get("WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
@@ -53,6 +68,7 @@ class ServiceCoordinator:
             self.services,
             time_change_callback=self.time_change_callback,
             arrived_callback=self.arrived_callback,
+            feed=feed,
         )
         self.send_next_train_trigger = False
 
@@ -163,7 +179,8 @@ class ServiceCoordinator:
     def cleanup(self):
         self.tracker.teardown()
         self.sheet.teardown()
-        self.messenger.teardown()
+        if self._owns_messenger:
+            self.messenger.teardown()
 
 
 def main():

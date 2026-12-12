@@ -3,11 +3,13 @@ import time
 import logging
 import os
 from threading import Thread
+from typing import Optional
 
 import gspread
 from uk_train_tracker.unit_info import UnitGroup, Unit, ScheduleFormation
 from uk_train_tracker.service_info import Service, ServiceGroup, Station, DarwinTime
 from uk_train_tracker.allocation_consist_tracker import AllocationConsistTracker
+from uk_train_tracker.kafka_feed import SharedKafkaConsumer
 from utils.whatsapp import WhatsappMessenger
 from dotenv import load_dotenv
 
@@ -71,15 +73,29 @@ class UnitSheet:
 
 
 class UnitCoordinator:
-    def __init__(self, spreadsheet: str, sheet_name: str, whatsapp_num: str):
+    def __init__(
+        self,
+        spreadsheet: str,
+        sheet_name: str,
+        whatsapp_num: str,
+        feed: Optional[SharedKafkaConsumer] = None,
+        messenger: Optional[WhatsappMessenger] = None,
+    ):
+        """
+        ``feed`` and ``messenger`` can be supplied to share a single Kafka
+        connection and/or WhatsApp chat with other coordinators (e.g. a
+        ``ServiceCoordinator``) so multiple trackers can run in parallel. If
+        omitted, this coordinator creates and owns its own instances.
+        """
         self._logger = logging.getLogger(self.__class__.__name__)
+        self._owns_messenger = messenger is None
 
         # 1. Initialize empty group
         self.units = UnitGroup([])
         self.services = ServiceGroup([])
 
         # 2. Setup WhatsApp
-        self.messenger = WhatsappMessenger(
+        self.messenger = messenger or WhatsappMessenger(
             instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
             api_token=os.environ.get("WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
@@ -90,7 +106,7 @@ class UnitCoordinator:
 
         # 4. Initialize Tracker
         self.tracker = AllocationConsistTracker(
-            units=self.units, unit_detected_callback=self._send_unit_alert
+            units=self.units, unit_detected_callback=self._send_unit_alert, feed=feed
         )
 
         self.last_seen_uid = {}
@@ -134,7 +150,8 @@ class UnitCoordinator:
     def cleanup(self):
         self.tracker.teardown()
         self.sheet.teardown()
-        self.messenger.teardown()
+        if self._owns_messenger:
+            self.messenger.teardown()
 
 
 def main():

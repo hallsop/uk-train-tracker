@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    env_file:
+      - .env
+    volumes:
+      - ./service_account.json:/app/service_account.json:ro
+    # Override with whichever example/script you want to run, e.g.:
+    #   docker compose run --rm app examples/pub_crawl_with_units.py \
+    #     --service_spreadsheet_name "Pub Crawl" --service_sheet_name Services \
+    #     --unit_spreadsheet_name "Pub Crawl" --unit_sheet_name Units \
+    #     --whatsapp_number 447...@c.us
+    command: ["main.py"]

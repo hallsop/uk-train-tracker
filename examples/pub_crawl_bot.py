@@ -11,6 +11,9 @@ from tenacity import (
 )
 from google.api_core import exceptions
 from google_sheets_and_whatsapp import ServiceCoordinator
+from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from utils.whatsapp import WhatsappMessenger
+from typing import Optional
 
 THEMES = [
     "Victorian Steam",
@@ -25,8 +28,17 @@ THEMES = [
 
 
 class PubCrawlServiceCoordinator(ServiceCoordinator):
-    def __init__(self, spreadsheet, sheet_name, whatsapp_num):
-        super().__init__(spreadsheet, sheet_name, whatsapp_num)
+    def __init__(
+        self,
+        spreadsheet,
+        sheet_name,
+        whatsapp_num,
+        feed: Optional[SharedKafkaConsumer] = None,
+        messenger: Optional[WhatsappMessenger] = None,
+    ):
+        super().__init__(
+            spreadsheet, sheet_name, whatsapp_num, feed=feed, messenger=messenger
+        )
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
         self.client = Client(api_key=os.environ.get("GEMINI_API_KEY"))

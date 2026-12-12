@@ -1,0 +1,12 @@
+.venv
+.git
+.gitignore
+data
+__pycache__
+*.pyc
+*.egg-info
+build
+dist
+wheels
+.env
+service_account.json
