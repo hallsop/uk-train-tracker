@@ -233,8 +233,25 @@ class ServiceCoordinator:
         self._check_internal_state()
 
     def _format_service_debug(self, service: TrackedService) -> str:
-        """Full raw dump of a tracked service's fields (not a summary)."""
+        """Full raw dump of a tracked service's fields (not a summary).
+
+        ``service_details`` is the raw Darwin/CIF stop-by-stop feed (every
+        station, every CIS timing/flag field) and is condensed down to just
+        the fields the app actually reads off a stop (``tiploc``, used to
+        match a station; ``platform``, used for the initial platform) -
+        otherwise this dump is enormous and mostly noise.
+        """
         fields = {k: v for k, v in vars(service).items() if not k.startswith("_")}
+        if "service_details" in fields:
+            fields["service_details"] = [
+                {
+                    "tiploc": stop.get("tiploc"),
+                    "crs": stop.get("crs"),
+                    "locationName": stop.get("locationName"),
+                    "platform": stop.get("platform"),
+                }
+                for stop in fields["service_details"]
+            ]
         rendered = ", ".join(f"{k}={v!r}" for k, v in fields.items())
         return f"{service.get_id()}: {{{rendered}}}"
 
