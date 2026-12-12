@@ -16,7 +16,7 @@ from confluent_kafka import Consumer
 from uk_train_tracker.service_info import Service, Station
 from uk_train_tracker.unit_info import UnitGroup, Unit
 from uk_train_tracker.constants import ALLOC_CONSIST_KAFKA
-from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from uk_train_tracker.feed_source import FeedSource
 from uk_train_tracker.darwin_types import ensure_list
 from uk_train_tracker.allocation_consist_types import (
     ScheduleFormation,
@@ -37,7 +37,7 @@ class AllocationConsistTracker:
         unit_detected_callback: Callable[[Unit, ScheduleFormation], None] = (
             lambda _unit, _formation: None
         ),
-        feed: Optional[SharedKafkaConsumer] = None,
+        feed: Optional[FeedSource] = None,
     ):
         """
         If ``feed`` is provided, this tracker registers itself with the

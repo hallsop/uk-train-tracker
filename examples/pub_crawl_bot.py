@@ -11,7 +11,7 @@ from tenacity import (
 )
 from google.api_core import exceptions
 from google_sheets_and_whatsapp import ServiceCoordinator
-from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from uk_train_tracker.feed_source import FeedSource
 from utils.whatsapp import WhatsappMessenger
 from typing import Optional
 
@@ -33,7 +33,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         spreadsheet,
         sheet_name,
         whatsapp_num,
-        feed: Optional[SharedKafkaConsumer] = None,
+        feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
     ):
         super().__init__(
@@ -111,6 +111,18 @@ def main():
     parser.add_argument("--spreadsheet_name", type=str, required=True)
     parser.add_argument("--sheet_name", type=str, required=True)
     parser.add_argument("--whatsapp_number", type=str, required=True)
+    parser.add_argument(
+        "--kafka_relay_host",
+        type=str,
+        default=None,
+        help=(
+            "Host of a uk_train_tracker.kafka_relay server to receive the "
+            "Kafka feed from, instead of connecting to Kafka directly. Use "
+            "this to run as an independent process/container alongside "
+            "other trackers sharing one relay."
+        ),
+    )
+    parser.add_argument("--kafka_relay_port", type=int, default=8765)
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -118,10 +130,20 @@ def main():
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
 
+    feed = None
+    if args.kafka_relay_host:
+        from uk_train_tracker.relay_feed import RelayFeedConsumer
+
+        feed = RelayFeedConsumer(args.kafka_relay_host, args.kafka_relay_port)
+
     coordinator = PubCrawlServiceCoordinator(
-        args.spreadsheet_name, args.sheet_name, args.whatsapp_number
+        args.spreadsheet_name, args.sheet_name, args.whatsapp_number, feed=feed
     )
-    coordinator.run()
+    try:
+        coordinator.run()
+    finally:
+        if feed is not None:
+            feed.teardown()
 
 
 if __name__ == "__main__":

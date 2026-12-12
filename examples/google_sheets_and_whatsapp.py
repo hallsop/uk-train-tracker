@@ -7,7 +7,7 @@ from typing import Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.darwin_tracker import DarwinTracker
-from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from uk_train_tracker.feed_source import FeedSource
 from utils.google_sheets import GoogleSheet
 from utils.whatsapp import WhatsappMessenger
 from dotenv import load_dotenv
@@ -41,7 +41,7 @@ class ServiceCoordinator:
         spreadsheet: str,
         sheet_name: str,
         whatsapp_num: str,
-        feed: Optional[SharedKafkaConsumer] = None,
+        feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
     ):
         """

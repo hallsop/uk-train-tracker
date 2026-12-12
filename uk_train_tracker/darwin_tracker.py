@@ -13,7 +13,7 @@ from confluent_kafka import Consumer
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.constants import DARWIN_KAFKA
-from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from uk_train_tracker.feed_source import FeedSource
 from uk_train_tracker.darwin_types import (
     Schedules,
     Schedule,
@@ -30,7 +30,7 @@ class DarwinTracker:
         cancel_callback: Callable[[Service], None] = lambda x: x,
         departed_callback: Callable[[Service], None] = lambda x: x,
         arrived_callback: Callable[[Service], None] = lambda x: x,
-        feed: Optional[SharedKafkaConsumer] = None,
+        feed: Optional[FeedSource] = None,
     ):
         """
         If ``feed`` is provided, this tracker registers itself with the

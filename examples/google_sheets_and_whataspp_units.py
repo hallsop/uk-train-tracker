@@ -9,7 +9,7 @@ import gspread
 from uk_train_tracker.unit_info import UnitGroup, Unit, ScheduleFormation
 from uk_train_tracker.service_info import Service, ServiceGroup, Station, DarwinTime
 from uk_train_tracker.allocation_consist_tracker import AllocationConsistTracker
-from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+from uk_train_tracker.feed_source import FeedSource
 from utils.whatsapp import WhatsappMessenger
 from dotenv import load_dotenv
 
@@ -78,7 +78,7 @@ class UnitCoordinator:
         spreadsheet: str,
         sheet_name: str,
         whatsapp_num: str,
-        feed: Optional[SharedKafkaConsumer] = None,
+        feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
     ):
         """
@@ -95,9 +95,11 @@ class UnitCoordinator:
         self.services = ServiceGroup([])
 
         # 2. Setup WhatsApp
+        # Uses its own WhatsApp instance/number (UNIT_WHATSAPP_*) so this can
+        # run as a fully independent bot from the pub crawl tracker.
         self.messenger = messenger or WhatsappMessenger(
-            instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
-            api_token=os.environ.get("WHATSAPP_API_TOKEN"),
+            instance_id=os.environ.get("UNIT_WHATSAPP_INSTANCE_ID"),
+            api_token=os.environ.get("UNIT_WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
         )
 
@@ -159,16 +161,38 @@ def main():
     parser.add_argument("--spreadsheet_name", type=str, required=True)
     parser.add_argument("--sheet_name", type=str, required=True)
     parser.add_argument("--whatsapp_number", type=str, required=True)
+    parser.add_argument(
+        "--kafka_relay_host",
+        type=str,
+        default=None,
+        help=(
+            "Host of a uk_train_tracker.kafka_relay server to receive the "
+            "Kafka feed from, instead of connecting to Kafka directly. Use "
+            "this to run as an independent process/container alongside "
+            "other trackers sharing one relay."
+        ),
+    )
+    parser.add_argument("--kafka_relay_port", type=int, default=8765)
     args = parser.parse_args()
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
     )
 
+    feed = None
+    if args.kafka_relay_host:
+        from uk_train_tracker.relay_feed import RelayFeedConsumer
+
+        feed = RelayFeedConsumer(args.kafka_relay_host, args.kafka_relay_port)
+
     coordinator = UnitCoordinator(
-        args.spreadsheet_name, args.sheet_name, args.whatsapp_number
+        args.spreadsheet_name, args.sheet_name, args.whatsapp_number, feed=feed
     )
-    coordinator.run()
+    try:
+        coordinator.run()
+    finally:
+        if feed is not None:
+            feed.teardown()
 
 
 if __name__ == "__main__":
