@@ -102,6 +102,12 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
                     system_instruction=sys_instr,
                     temperature=1.1,
                     max_output_tokens=500,
+                    # This is a simple text-restyling task with no need for
+                    # extended reasoning - gemini-3.8-flash defaults to
+                    # automatic "thinking", which both slows responses down
+                    # considerably and can eat into max_output_tokens,
+                    # truncating the actual reply.
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
             )
 
