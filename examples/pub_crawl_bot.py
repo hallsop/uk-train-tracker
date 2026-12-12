@@ -35,9 +35,15 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         whatsapp_num,
         feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
+        track_allocations: bool = False,
     ):
         super().__init__(
-            spreadsheet, sheet_name, whatsapp_num, feed=feed, messenger=messenger
+            spreadsheet,
+            sheet_name,
+            whatsapp_num,
+            feed=feed,
+            messenger=messenger,
+            track_allocations=track_allocations,
         )
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
@@ -123,6 +129,17 @@ def main():
         ),
     )
     parser.add_argument("--kafka_relay_port", type=int, default=8765)
+    parser.add_argument(
+        "--include_allocation_data",
+        action="store_true",
+        help=(
+            "Enrich departure alerts with unit number/coach count/toilet "
+            "info from the Allocation & Consist feed, looked up by service "
+            "UID (best-effort - requires ALLOC_CONSIST_KAFKA_* creds). When "
+            "not using --kafka_relay_host, this opens one extra Kafka "
+            "connection shared with the Darwin feed."
+        ),
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -135,9 +152,24 @@ def main():
         from uk_train_tracker.relay_feed import RelayFeedConsumer
 
         feed = RelayFeedConsumer(args.kafka_relay_host, args.kafka_relay_port)
+    elif args.include_allocation_data:
+        # Rail Data Marketplace only allows a single Kafka consumer
+        # connection per account, so share one connection across both
+        # topics rather than letting DarwinTracker and
+        # AllocationConsistTracker each open their own.
+        from uk_train_tracker.kafka_feed import SharedKafkaConsumer
+        from uk_train_tracker.constants import DARWIN_KAFKA, ALLOC_CONSIST_KAFKA
+
+        feed = SharedKafkaConsumer(
+            topics=[DARWIN_KAFKA.TOPIC_NAME, ALLOC_CONSIST_KAFKA.TOPIC_NAME]
+        )
 
     coordinator = PubCrawlServiceCoordinator(
-        args.spreadsheet_name, args.sheet_name, args.whatsapp_number, feed=feed
+        args.spreadsheet_name,
+        args.sheet_name,
+        args.whatsapp_number,
+        feed=feed,
+        track_allocations=args.include_allocation_data,
     )
     try:
         coordinator.run()

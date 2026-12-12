@@ -38,16 +38,25 @@ class AllocationConsistTracker:
             lambda _unit, _formation: None
         ),
         feed: Optional[FeedSource] = None,
+        formation_callback: Optional[Callable[[ScheduleFormation], None]] = None,
     ):
         """
         If ``feed`` is provided, this tracker registers itself with the
         given ``SharedKafkaConsumer`` instead of opening its own Kafka
         connection, allowing it to run alongside other trackers (e.g.
         ``DarwinTracker``) on a single shared consumer/connection.
+
+        ``unit_detected_callback`` only fires for units already present in
+        ``units`` (the sheet-managed watchlist). ``formation_callback``, if
+        given, is called for *every* parsed formation regardless of whether
+        any of its units are being watched - useful for consumers that want
+        to look formations up by service UID instead (e.g. the pub crawl
+        bot enriching a departure alert with consist info).
         """
         self._logger = logging.getLogger(self.__class__.__name__)
         self._units = units
         self._feed = feed
+        self._formation_callback = formation_callback
 
         self._running = True
         self._process_queue = Queue(maxsize=10000)
@@ -221,6 +230,9 @@ class AllocationConsistTracker:
                         for unit in detected_units.values():
                             unit.add_allocation(formation)
                             self._unit_detected_callback(unit, formation)
+
+                    if self._formation_callback is not None:
+                        self._formation_callback(formation)
 
                 except Exception as e:
                     self._logger.exception(e)
