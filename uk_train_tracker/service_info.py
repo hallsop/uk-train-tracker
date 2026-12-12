@@ -67,8 +67,13 @@ class Service:
         dest = Station.from_crs(data["DEST"])
         date = datetime.strptime(data["DATE"], "%d/%m/%Y")
         time = DarwinTime(data["TIME"])
-        uid = UID(data.get("UID")) if data.get("UID") else None
-        rid = RID(data.get("RID")) if data.get("RID") else None
+        # Sheet cells can hold the literal text "None" from an older buggy
+        # write (or a user clearing the cell to that text); treat it the
+        # same as blank so it doesn't get stuck/re-written forever.
+        uid_value = data.get("UID")
+        uid = UID(uid_value) if uid_value and str(uid_value) != "None" else None
+        rid_value = data.get("RID")
+        rid = RID(rid_value) if rid_value and str(rid_value) != "None" else None
         platform = data.get("PLATFORM", None)
         return cls(
             start=start,
@@ -102,18 +107,20 @@ class Service:
         uids += CIF_TIMETABLE.find_service_uid(
             self.start, self.time, self.dest, self._date, update=True
         )
+        uid, rid = None, None
         for uid in uids:
             # We trust this to be much more up to date than the CIF timetable which can have duplicates
             # If any matching rid is found we assume this is the running service
             rid = self._resolve_rid(uid)
             if rid:
                 break
-        return UID(uid), rid
+        return (UID(uid) if uid else None), rid
 
     def _resolve_rid(self, uid):
         if not uid:
             return None
-        return RID(find_service_rid(uid, self.sdd))
+        found_rid = find_service_rid(uid, self.sdd)
+        return RID(found_rid) if found_rid else None
 
     @property
     def date(self):

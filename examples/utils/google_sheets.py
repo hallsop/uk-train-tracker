@@ -155,6 +155,7 @@ class GoogleSheet:
                 except Exception as e:
                     self._logger.exception(e)
                 last_sync = time.time()
+            time.sleep(1)
 
     def teardown(self):
         self._running = False

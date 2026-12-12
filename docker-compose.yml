@@ -1,0 +1,75 @@
+services:
+  # Owns the single real Kafka connection (Rail Data Marketplace only allows
+  # one consumer connection per account) and fans the raw feed out over a
+  # plain TCP broadcast to any number of independent tracker services below.
+  kafka-relay:
+    build: .
+    entrypoint: ["python", "-m", "uk_train_tracker.kafka_relay"]
+    environment:
+      - DARWIN_KAFKA_GROUP_ID
+      - DARWIN_KAFKA_SASL_USERNAME
+      - DARWIN_KAFKA_SASL_PASSWORD
+      - ALLOC_CONSIST_KAFKA_GROUP_ID
+      - KAFKA_RELAY_HOST=0.0.0.0
+      - KAFKA_RELAY_PORT=8765
+    ports:
+      - "8765:8765"
+    restart: unless-stopped
+
+  # Pub crawl bot: trains + its own WhatsApp number + Gemini + Google Sheets.
+  # No Kafka credentials - it only ever talks to kafka-relay. Departure
+  # alerts are enriched with unit number/coach count/toilet info by default
+  # (see README); add "--no-include_allocation_data" to the command to
+  # disable it.
+  pub-crawl-bot:
+    build: .
+    command:
+      [
+        "examples/pub_crawl_bot.py",
+        "--spreadsheet_name=${PUB_CRAWL_SPREADSHEET_NAME:?set in .env}",
+        "--sheet_name=${PUB_CRAWL_SHEET_NAME:?set in .env}",
+        "--whatsapp_number=${PUB_CRAWL_WHATSAPP_NUMBER:?set in .env}",
+        "--kafka_relay_host=kafka-relay",
+      ]
+    environment:
+      - WHATSAPP_INSTANCE_ID
+      - WHATSAPP_API_TOKEN
+      - GEMINI_API_KEY
+      - GCP_BUCKET_NAME
+      - GCP_TIMETABLE_BLOB_NAME
+      - GCP_TIMETABLE_UPDATE_BLOB_NAME
+      - GCP_SERVICE_ACCOUNT_FILE
+      - LDBSVWS_REFERENCE_DATA_API_KEY
+      - LDBSVWS_STATION_INFO_API_KEY
+      - LDBSVWS_QUERY_SERVICE_API_KEY
+    volumes:
+      - ./service_account.json:/app/service_account.json:ro
+    depends_on:
+      - kafka-relay
+    restart: unless-stopped
+
+  # Unit tracker: physical unit allocation + a *different* WhatsApp number.
+  # Also has no Kafka credentials, and does not need Gemini/LDBSVWS creds.
+  unit-tracker:
+    build: .
+    command:
+      [
+        "examples/google_sheets_and_whataspp_units.py",
+        "--spreadsheet_name=${UNIT_TRACKER_SPREADSHEET_NAME:?set in .env}",
+        "--sheet_name=${UNIT_TRACKER_SHEET_NAME:?set in .env}",
+        "--whatsapp_number=${UNIT_TRACKER_WHATSAPP_NUMBER:?set in .env}",
+        "--kafka_relay_host=kafka-relay",
+      ]
+    environment:
+      - UNIT_WHATSAPP_INSTANCE_ID
+      - UNIT_WHATSAPP_API_TOKEN
+      - GCP_BUCKET_NAME
+      - GCP_TIMETABLE_BLOB_NAME
+      - GCP_TIMETABLE_UPDATE_BLOB_NAME
+      - GCP_SERVICE_ACCOUNT_FILE
+    volumes:
+      - ./service_account.json:/app/service_account.json:ro
+    depends_on:
+      - kafka-relay
+    restart: unless-stopped
+

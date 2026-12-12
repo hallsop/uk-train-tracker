@@ -108,6 +108,8 @@ class CifTimetable:
         dest_tiploc = dest_station.tiploc
 
         cif_path = self.get_timetable(date, update)
+        if cif_path is None:
+            return []
         suffix = "*CFA.txt" if update else "*MCA.txt"
         cif_files = list(Path(cif_path).glob(suffix))
         if not cif_files:
@@ -187,10 +189,12 @@ class CifTimetable:
         target_crs = target_crs.upper() if target_crs is not None else None
         target_tpl = target_tpl.upper() if target_tpl is not None else None
         cif_path = self.get_timetable(datetime.today())
+        if cif_path is None:
+            return None
         suffix = "*MSN.txt"
         cif_files = list(Path(cif_path).glob(suffix))
         if not cif_files:
-            return []
+            return None
 
         cif_file = cif_files[0]
 

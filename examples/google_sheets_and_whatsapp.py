@@ -3,15 +3,24 @@ import time
 import logging
 import os
 from datetime import datetime
-from typing import Optional
+from threading import Lock
+from typing import Dict, Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.darwin_tracker import DarwinTracker
+from uk_train_tracker.allocation_consist_tracker import AllocationConsistTracker
+from uk_train_tracker.allocation_consist_types import ScheduleFormation, ToiletType
+from uk_train_tracker.unit_info import UnitGroup
+from uk_train_tracker.feed_source import FeedSource
 from utils.google_sheets import GoogleSheet
 from utils.whatsapp import WhatsappMessenger
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# How many service UIDs' worth of allocation/consist data to keep cached at
+# once when ``track_allocations`` is enabled, oldest evicted first.
+MAX_CACHED_FORMATIONS = 500
 
 
 class TrackedService(Service):
@@ -35,8 +44,28 @@ class TrackedService(Service):
 
 
 class ServiceCoordinator:
-    def __init__(self, spreadsheet: str, sheet_name: str, whatsapp_num: str):
+    def __init__(
+        self,
+        spreadsheet: str,
+        sheet_name: str,
+        whatsapp_num: str,
+        feed: Optional[FeedSource] = None,
+        messenger: Optional[WhatsappMessenger] = None,
+        track_allocations: bool = False,
+    ):
+        """
+        ``feed`` and ``messenger`` can be supplied to share a single Kafka
+        connection and/or WhatsApp chat with other coordinators (e.g. a
+        ``UnitCoordinator``) so multiple trackers can run in parallel. If
+        omitted, this coordinator creates and owns its own instances.
+
+        If ``track_allocations`` is set, departure alerts are enriched with
+        unit number/coach count/toilet info from the Allocation & Consist
+        feed, looked up by the service's UID (best-effort - consist data
+        may not exist yet for a given service).
+        """
         self._logger = logging.getLogger(self.__class__.__name__)
+        self._owns_messenger = messenger is None
         self.services: ServiceGroup = ServiceGroup([])
         self.sheet = GoogleSheet(
             spreadsheet_name=spreadsheet,
@@ -44,7 +73,7 @@ class ServiceCoordinator:
             services=self.services,
             service_class=TrackedService,
         )
-        self.messenger = WhatsappMessenger(
+        self.messenger = messenger or WhatsappMessenger(
             instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
             api_token=os.environ.get("WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
@@ -53,8 +82,51 @@ class ServiceCoordinator:
             self.services,
             time_change_callback=self.time_change_callback,
             arrived_callback=self.arrived_callback,
+            feed=feed,
         )
+
+        self._formations_by_uid: Dict[str, ScheduleFormation] = {}
+        self._formations_lock = Lock()
+        self.allocation_tracker: Optional[AllocationConsistTracker] = None
+        if track_allocations:
+            self.allocation_tracker = AllocationConsistTracker(
+                units=UnitGroup([]),
+                formation_callback=self._on_formation,
+                feed=feed,
+            )
         self.send_next_train_trigger = False
+
+    def _on_formation(self, formation: ScheduleFormation):
+        """Caches every parsed consist formation by service UID, regardless
+        of whether any of its units are being watched elsewhere, so
+        ``_send_departure_alert`` can look one up for the service it's
+        currently about to notify on."""
+        with self._formations_lock:
+            self._formations_by_uid[formation.uid] = formation
+            if len(self._formations_by_uid) > MAX_CACHED_FORMATIONS:
+                oldest_uid = next(iter(self._formations_by_uid))
+                del self._formations_by_uid[oldest_uid]
+
+    def _format_allocation_info(self, formation: ScheduleFormation) -> str:
+        unit_ids = [u.unit_id for u in formation.units if u.unit_id]
+        if not unit_ids:
+            return ""
+        coach_count = sum(len(u.coaches) for u in formation.units)
+        toilet_types = {
+            c.toilet_type for u in formation.units for c in u.coaches if c.toilet_type
+        }
+
+        parts = [f"Unit {'+'.join(unit_ids)}"]
+        if coach_count:
+            parts.append(f"{coach_count} coaches")
+        if ToiletType.ACCESSIBLE in toilet_types:
+            parts.append("♿ accessible toilet")
+        elif ToiletType.STANDARD in toilet_types:
+            parts.append("🚻 toilet onboard")
+        elif toilet_types == {ToiletType.UNAVAILABLE}:
+            parts.append("no toilet")
+
+        return " | ".join(parts)
 
     def time_change_callback(self, service: TrackedService):
         delay_mins = int(
@@ -145,6 +217,14 @@ class ServiceCoordinator:
         if service.rid and not service.notified_15:
             msg += f"\nTrack: {service.get_rtt_link()}"
 
+        if self.allocation_tracker is not None and service.uid:
+            with self._formations_lock:
+                formation = self._formations_by_uid.get(service.uid)
+            if formation:
+                info = self._format_allocation_info(formation)
+                if info:
+                    msg += f"\n{info}"
+
         self.messenger.send_message(msg)
 
     def _handle_next_train(self):
@@ -162,8 +242,11 @@ class ServiceCoordinator:
 
     def cleanup(self):
         self.tracker.teardown()
+        if self.allocation_tracker is not None:
+            self.allocation_tracker.teardown()
         self.sheet.teardown()
-        self.messenger.teardown()
+        if self._owns_messenger:
+            self.messenger.teardown()
 
 
 def main():

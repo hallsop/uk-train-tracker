@@ -21,6 +21,19 @@ For the Darwin timetables, you will need to set up a GCP bucket for these to be 
 
 The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`, `ALLOC_CONSIST_KAFKA_SASL_USERNAME`, and `ALLOC_CONSIST_KAFKA_SASL_PASSWORD`.
 
+### Running multiple trackers in parallel
+Rail Data Marketplace Kafka only allows a single active consumer connection per account, so the pub crawl bot and the unit allocation tracker can't each open their own `Consumer`. Instead, run `python -m uk_train_tracker.kafka_relay` once as a small always-on service. It owns the one real Kafka connection and re-broadcasts every message over a plain TCP connection (`KAFKA_RELAY_HOST`/`KAFKA_RELAY_PORT`, no external dependencies - stdlib sockets only) to any number of client processes. Each tracker script then points at the relay instead of Kafka directly, e.g.:
+
+```sh
+python examples/pub_crawl_bot.py --kafka_relay_host localhost ... # no Kafka creds needed
+python examples/google_sheets_and_whataspp_units.py --kafka_relay_host localhost ... # different WhatsApp number
+```
+
+Under the hood this uses `uk_train_tracker.relay_feed.RelayFeedConsumer`, which exposes the same `register_handler(topic, handler)` interface as `uk_train_tracker.kafka_feed.SharedKafkaConsumer` (the thing `kafka_relay` uses internally to own the real connection), so trackers don't need to know or care whether they're fed directly from Kafka or via the relay. This lets the pub crawl bot and unit tracker run as fully separate, independently restartable processes/containers - each with its own WhatsApp number and only the credentials it actually needs - which is exactly what the provided `docker-compose.yml` does (see below).
+
+### Unit allocation data in the pub crawl bot
+`examples/pub_crawl_bot.py` enriches departure alerts with the physical unit number(s), coach count and toilet availability for that service by default, sourced from the Allocation & Consist feed and looked up by the service's UID. Pass `--no-include_allocation_data` to disable this. This is best-effort: consist data for a given service may not have been published yet (or at all) when the alert fires, in which case the alert is sent as normal with no allocation info appended. If you're not using `--kafka_relay_host`, this opens one extra Kafka connection shared between the Darwin and Allocation/Consist topics (so it still only counts as a single consumer connection); you'll also need `ALLOC_CONSIST_KAFKA_GROUP_ID`/`ALLOC_CONSIST_KAFKA_SASL_USERNAME`/`ALLOC_CONSIST_KAFKA_SASL_PASSWORD` set.
+
 ### Environment
 - Python environment details are outlined by [pyproject.toml](pyproject.toml)
 - For some examples, you will need to install the packages in the 'examples' dependency group
@@ -28,3 +41,19 @@ The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`,
 ## Examples
 Examples of how to use the tracker are shown in [examples](examples).
 These can require additional environment variables to be set if using google sheets and/or whatsapp integrations.
+
+## Running with Docker
+A `Dockerfile` and `docker-compose.yml` are provided. Copy `.env.example` to `.env` and fill it in, place your Google service account JSON at `service_account.json` (if using the Sheets integration), then build and run:
+
+```sh
+docker compose build
+docker compose up -d
+```
+
+This runs three independent services, each restartable/deployable on its own, with only the credentials each one actually needs:
+- `kafka-relay`: owns the single real Kafka connection and relays it over TCP (only needs the `DARWIN_KAFKA_*`/`ALLOC_CONSIST_KAFKA_*` creds).
+- `pub-crawl-bot`: the train-tracking WhatsApp bot (its own WhatsApp number + Gemini + Sheets creds, no Kafka creds).
+- `unit-tracker`: the physical unit allocation tracker (a *different* WhatsApp number + Sheets creds, no Kafka or Gemini creds).
+
+Fill in `PUB_CRAWL_SPREADSHEET_NAME`/`PUB_CRAWL_SHEET_NAME`/`PUB_CRAWL_WHATSAPP_NUMBER` and `UNIT_TRACKER_SPREADSHEET_NAME`/`UNIT_TRACKER_SHEET_NAME`/`UNIT_TRACKER_WHATSAPP_NUMBER` in `.env` for the two trackers' target sheets/numbers.
+

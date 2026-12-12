@@ -8,7 +8,7 @@ import xmltodict
 from collections import deque
 from queue import Queue, Empty, Full
 from threading import Thread
-from typing import Callable
+from typing import Callable, Optional
 from datetime import datetime
 
 from confluent_kafka import Consumer
@@ -16,6 +16,7 @@ from confluent_kafka import Consumer
 from uk_train_tracker.service_info import Service, Station
 from uk_train_tracker.unit_info import UnitGroup, Unit
 from uk_train_tracker.constants import ALLOC_CONSIST_KAFKA
+from uk_train_tracker.feed_source import FeedSource
 from uk_train_tracker.darwin_types import ensure_list
 from uk_train_tracker.allocation_consist_types import (
     ScheduleFormation,
@@ -36,44 +37,80 @@ class AllocationConsistTracker:
         unit_detected_callback: Callable[[Unit, ScheduleFormation], None] = (
             lambda _unit, _formation: None
         ),
+        feed: Optional[FeedSource] = None,
+        formation_callback: Optional[Callable[[ScheduleFormation], None]] = None,
     ):
+        """
+        If ``feed`` is provided, this tracker registers itself with the
+        given ``SharedKafkaConsumer`` instead of opening its own Kafka
+        connection, allowing it to run alongside other trackers (e.g.
+        ``DarwinTracker``) on a single shared consumer/connection.
+
+        ``unit_detected_callback`` only fires for units already present in
+        ``units`` (the sheet-managed watchlist). ``formation_callback``, if
+        given, is called for *every* parsed formation regardless of whether
+        any of its units are being watched - useful for consumers that want
+        to look formations up by service UID instead (e.g. the pub crawl
+        bot enriching a departure alert with consist info).
+        """
         self._logger = logging.getLogger(self.__class__.__name__)
         self._units = units
-        kafka_config = {
-            "bootstrap.servers": ALLOC_CONSIST_KAFKA.BOOTSTRAP_SERVER,
-            "group.id": os.environ.get("ALLOC_CONSIST_KAFKA_GROUP_ID"),
-            "security.protocol": ALLOC_CONSIST_KAFKA.SECURITY_PROTOCOL,
-            "sasl.mechanism": ALLOC_CONSIST_KAFKA.SASL_MECHANISM,
-            "sasl.username": os.environ.get("ALLOC_CONSIST_KAFKA_SASL_USERNAME"),
-            "sasl.password": os.environ.get("ALLOC_CONSIST_KAFKA_SASL_PASSWORD"),
-            "ssl.ca.location": certifi.where(),
-            "auto.offset.reset": ALLOC_CONSIST_KAFKA.AUTO_OFFSET_RESET,
-            "max.poll.interval.ms": ALLOC_CONSIST_KAFKA.MAX_POLL_INTERVAL_MS,
-            "enable.auto.commit": True,
-        }
-
-        self._consumer = Consumer(kafka_config)
-        self._consumer.subscribe(
-            [ALLOC_CONSIST_KAFKA.TOPIC_NAME],
-            on_assign=self._on_assign,
-            on_revoke=self._on_revoke,
-        )
+        self._feed = feed
+        self._formation_callback = formation_callback
 
         self._running = True
         self._process_queue = Queue(maxsize=10000)
-
-        self._consumer_thread = Thread(name="Kafka Alloc", target=self._do_update)
-        self._process_thread = Thread(
-            name="Alloc Message Processing", target=self._do_process
-        )
 
         self._latencies = deque(maxlen=100)
         self._last_log_time = time.time()
         self._log_interval = 10
 
         self._unit_detected_callback = unit_detected_callback
-        self._consumer_thread.start()
+
+        self._process_thread = Thread(
+            name="Alloc Message Processing", target=self._do_process
+        )
+
+        if self._feed is not None:
+            self._consumer = None
+            self._consumer_thread = None
+            self._feed.register_handler(
+                ALLOC_CONSIST_KAFKA.TOPIC_NAME, self._handle_message
+            )
+        else:
+            kafka_config = {
+                "bootstrap.servers": ALLOC_CONSIST_KAFKA.BOOTSTRAP_SERVER,
+                "group.id": os.environ.get("ALLOC_CONSIST_KAFKA_GROUP_ID"),
+                "security.protocol": ALLOC_CONSIST_KAFKA.SECURITY_PROTOCOL,
+                "sasl.mechanism": ALLOC_CONSIST_KAFKA.SASL_MECHANISM,
+                "sasl.username": os.environ.get("ALLOC_CONSIST_KAFKA_SASL_USERNAME"),
+                "sasl.password": os.environ.get("ALLOC_CONSIST_KAFKA_SASL_PASSWORD"),
+                "ssl.ca.location": certifi.where(),
+                "auto.offset.reset": ALLOC_CONSIST_KAFKA.AUTO_OFFSET_RESET,
+                "max.poll.interval.ms": ALLOC_CONSIST_KAFKA.MAX_POLL_INTERVAL_MS,
+                "enable.auto.commit": True,
+            }
+
+            self._consumer = Consumer(kafka_config)
+            self._consumer.subscribe(
+                [ALLOC_CONSIST_KAFKA.TOPIC_NAME],
+                on_assign=self._on_assign,
+                on_revoke=self._on_revoke,
+            )
+            self._consumer_thread = Thread(name="Kafka Alloc", target=self._do_update)
+            self._consumer_thread.start()
+
         self._process_thread.start()
+
+    def _handle_message(self, msg):
+        """Decode a raw Alloc/Consist Kafka message and enqueue it for processing."""
+        xml_str = msg.value().decode("utf-8")
+
+        if xml_str and "PassengerTrainConsistMessage" in xml_str:
+            try:
+                self._process_queue.put(xml_str, timeout=0.05)
+            except Full:
+                self._logger.error("Process Queue is FULL.")
 
     def _do_update(self):
         try:
@@ -96,13 +133,7 @@ class AllocationConsistTracker:
 
                 loop_start = time.perf_counter()
 
-                xml_str = msg.value().decode("utf-8")
-
-                if xml_str and "PassengerTrainConsistMessage" in xml_str:
-                    try:
-                        self._process_queue.put(xml_str, timeout=0.05)
-                    except Full:
-                        self._logger.error("Process Queue is FULL.")
+                self._handle_message(msg)
 
                 duration = time.perf_counter() - loop_start
                 self._latencies.append(duration)
@@ -200,6 +231,9 @@ class AllocationConsistTracker:
                             unit.add_allocation(formation)
                             self._unit_detected_callback(unit, formation)
 
+                    if self._formation_callback is not None:
+                        self._formation_callback(formation)
+
                 except Exception as e:
                     self._logger.exception(e)
                 finally:
@@ -238,8 +272,9 @@ class AllocationConsistTracker:
         self._logger.info(f"!!! LOST: Partitions revoked: {partitions}")
 
     def teardown(self):
-        self._logger.info("Shutting down DarwinTracker...")
+        self._logger.info("Shutting down AllocationConsistTracker...")
         self._running = False
-        self._consumer_thread.join(timeout=5)
+        if self._consumer_thread is not None:
+            self._consumer_thread.join(timeout=5)
         self._process_thread.join(timeout=5)
         self._logger.info("Kafka torn down successfully")
