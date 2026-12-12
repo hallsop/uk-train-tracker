@@ -45,3 +45,24 @@ class WhatsappMessenger:
         self._message_queue.put(None)
         self._thread.join()
         self._logger.info("Messenger torn down successfully")
+
+
+class WhatsAppLogHandler(logging.Handler):
+    """
+    A ``logging.Handler`` that forwards log records at or above its level
+    (``ERROR`` by default) to a ``WhatsappMessenger``, so operational
+    errors across the whole process (trackers, sheet sync, Kafka, etc.)
+    get sent to a debug WhatsApp number without needing to instrument
+    every try/except individually.
+    """
+
+    def __init__(self, messenger: WhatsappMessenger, level=logging.ERROR):
+        super().__init__(level=level)
+        self._messenger = messenger
+
+    def emit(self, record: logging.LogRecord):
+        try:
+            self._messenger.send_message(f"[{record.levelname}] {self.format(record)}")
+        except Exception:
+            # Never let error-reporting itself crash the app.
+            pass

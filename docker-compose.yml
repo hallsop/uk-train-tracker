@@ -20,7 +20,10 @@ services:
   # No Kafka credentials - it only ever talks to kafka-relay. Departure
   # alerts are enriched with unit number/coach count/toilet info by default
   # (see README); add "--no-include_allocation_data" to the command to
-  # disable it.
+  # disable it. Set DEBUG_WHATSAPP_NUMBER in .env to have ERROR-level log
+  # messages sent to a separate WhatsApp number; also add
+  # "--debug_internal_state" to the command below to send full tracked
+  # service state to that number on every change too (see README).
   pub-crawl-bot:
     build: .
     command:
@@ -29,6 +32,7 @@ services:
         "--spreadsheet_name=${PUB_CRAWL_SPREADSHEET_NAME:?set in .env}",
         "--sheet_name=${PUB_CRAWL_SHEET_NAME:?set in .env}",
         "--whatsapp_number=${PUB_CRAWL_WHATSAPP_NUMBER:?set in .env}",
+        "--debug_whatsapp_number=${DEBUG_WHATSAPP_NUMBER:-}",
         "--kafka_relay_host=kafka-relay",
       ]
     environment:

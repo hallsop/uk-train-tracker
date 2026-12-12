@@ -13,7 +13,7 @@ from uk_train_tracker.allocation_consist_types import ScheduleFormation, ToiletT
 from uk_train_tracker.unit_info import UnitGroup
 from uk_train_tracker.feed_source import FeedSource
 from utils.google_sheets import GoogleSheet
-from utils.whatsapp import WhatsappMessenger
+from utils.whatsapp import WhatsappMessenger, WhatsAppLogHandler
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -52,6 +52,8 @@ class ServiceCoordinator:
         feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
         track_allocations: bool = False,
+        debug_whatsapp_number: Optional[str] = None,
+        debug_internal_state: bool = False,
     ):
         """
         ``feed`` and ``messenger`` can be supplied to share a single Kafka
@@ -63,6 +65,13 @@ class ServiceCoordinator:
         unit number/coach count/toilet info from the Allocation & Consist
         feed, looked up by the service's UID (best-effort - consist data
         may not exist yet for a given service).
+
+        If ``debug_whatsapp_number`` is set, a second WhatsApp chat (reusing
+        the same Green API instance/token) is used to report any ERROR-level
+        log record raised anywhere in the process. If ``debug_internal_state``
+        is also set, the full raw state of every tracked service is sent to
+        that same number too, whenever it changes (the state is always
+        logged locally on change regardless of this flag).
         """
         self._logger = logging.getLogger(self.__class__.__name__)
         self._owns_messenger = messenger is None
@@ -78,6 +87,20 @@ class ServiceCoordinator:
             api_token=os.environ.get("WHATSAPP_API_TOKEN"),
             target_number=whatsapp_num,
         )
+
+        self.debug_messenger: Optional[WhatsappMessenger] = None
+        self._debug_log_handler: Optional[WhatsAppLogHandler] = None
+        self._debug_internal_state = debug_internal_state
+        self._last_state_snapshot: Optional[str] = None
+        if debug_whatsapp_number:
+            self.debug_messenger = WhatsappMessenger(
+                instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
+                api_token=os.environ.get("WHATSAPP_API_TOKEN"),
+                target_number=debug_whatsapp_number,
+            )
+            self._debug_log_handler = WhatsAppLogHandler(self.debug_messenger)
+            logging.getLogger().addHandler(self._debug_log_handler)
+
         self.tracker = DarwinTracker(
             self.services,
             time_change_callback=self.time_change_callback,
@@ -207,6 +230,31 @@ class ServiceCoordinator:
         for service in to_remove:
             self.services.remove_service(service)
 
+        self._check_internal_state()
+
+    def _format_service_debug(self, service: TrackedService) -> str:
+        """Full raw dump of a tracked service's fields (not a summary)."""
+        fields = {k: v for k, v in vars(service).items() if not k.startswith("_")}
+        rendered = ", ".join(f"{k}={v!r}" for k, v in fields.items())
+        return f"{service.get_id()}: {{{rendered}}}"
+
+    def _check_internal_state(self):
+        """
+        Builds a full raw snapshot of every tracked service and, if it
+        differs from the last snapshot taken, logs it locally (always) and
+        sends it to the debug WhatsApp number (only if
+        ``debug_internal_state`` was enabled).
+        """
+        snapshot = "\n".join(
+            self._format_service_debug(s) for s in self.services
+        )
+        if snapshot == self._last_state_snapshot:
+            return
+        self._last_state_snapshot = snapshot
+        self._logger.info(f"Internal state changed:\n{snapshot}")
+        if self._debug_internal_state and self.debug_messenger is not None:
+            self.debug_messenger.send_message(f"[STATE]\n{snapshot}")
+
     def _send_departure_alert(self, service: TrackedService, mins: int):
         status = "will depart" if service.estimated_dep else "is scheduled to depart"
         msg = f"The {service.time} {service.start.name} to {service.dest.name} {status} in *{mins}* mins"
@@ -247,6 +295,10 @@ class ServiceCoordinator:
         self.sheet.teardown()
         if self._owns_messenger:
             self.messenger.teardown()
+        if self.debug_messenger is not None:
+            if self._debug_log_handler is not None:
+                logging.getLogger().removeHandler(self._debug_log_handler)
+            self.debug_messenger.teardown()
 
 
 def main():
@@ -256,6 +308,25 @@ def main():
     parser.add_argument("--spreadsheet_name", type=str, required=True)
     parser.add_argument("--sheet_name", type=str, required=True)
     parser.add_argument("--whatsapp_number", type=str, required=True)
+    parser.add_argument(
+        "--debug_whatsapp_number",
+        type=str,
+        default=None,
+        help=(
+            "Optional WhatsApp number (reusing the same Green API "
+            "instance/token) to report any ERROR-level log message to."
+        ),
+    )
+    parser.add_argument(
+        "--debug_internal_state",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Also send the full raw internal state of every tracked "
+            "service to --debug_whatsapp_number whenever it changes "
+            "(always logged locally regardless of this flag)."
+        ),
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -264,7 +335,11 @@ def main():
     )
 
     coordinator = ServiceCoordinator(
-        args.spreadsheet_name, args.sheet_name, args.whatsapp_number
+        args.spreadsheet_name,
+        args.sheet_name,
+        args.whatsapp_number,
+        debug_whatsapp_number=args.debug_whatsapp_number,
+        debug_internal_state=args.debug_internal_state,
     )
     coordinator.run()
 

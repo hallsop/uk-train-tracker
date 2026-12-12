@@ -36,6 +36,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         feed: Optional[FeedSource] = None,
         messenger: Optional[WhatsappMessenger] = None,
         track_allocations: bool = False,
+        debug_whatsapp_number: Optional[str] = None,
+        debug_internal_state: bool = False,
     ):
         super().__init__(
             spreadsheet,
@@ -44,6 +46,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             feed=feed,
             messenger=messenger,
             track_allocations=track_allocations,
+            debug_whatsapp_number=debug_whatsapp_number,
+            debug_internal_state=debug_internal_state,
         )
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
@@ -97,17 +101,11 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         )
         if not self.chat:
             self.chat = self.client.chats.create(
-                model="gemini-3.8-flash-lite",
+                model="gemini-3.5-flash-lite",
                 config=types.GenerateContentConfig(
                     system_instruction=sys_instr,
                     temperature=1.1,
                     max_output_tokens=500,
-                    # This is a simple text-restyling task with no need for
-                    # extended reasoning - gemini-3.8-flash-lite defaults to
-                    # automatic "thinking", which both slows responses down
-                    # considerably and can eat into max_output_tokens,
-                    # truncating the actual reply.
-                    thinking_config=types.ThinkingConfig(thinking_budget=0),
                 ),
             )
 
@@ -135,6 +133,25 @@ def main():
         ),
     )
     parser.add_argument("--kafka_relay_port", type=int, default=8765)
+    parser.add_argument(
+        "--debug_whatsapp_number",
+        type=str,
+        default=None,
+        help=(
+            "Optional WhatsApp number (reusing the same Green API "
+            "instance/token) to report any ERROR-level log message to."
+        ),
+    )
+    parser.add_argument(
+        "--debug_internal_state",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Also send the full raw internal state of every tracked "
+            "service to --debug_whatsapp_number whenever it changes "
+            "(always logged locally regardless of this flag)."
+        ),
+    )
     parser.add_argument(
         "--include_allocation_data",
         action=argparse.BooleanOptionalAction,
@@ -178,6 +195,8 @@ def main():
         args.whatsapp_number,
         feed=feed,
         track_allocations=args.include_allocation_data,
+        debug_whatsapp_number=args.debug_whatsapp_number,
+        debug_internal_state=args.debug_internal_state,
     )
     try:
         coordinator.run()
