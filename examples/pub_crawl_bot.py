@@ -49,6 +49,15 @@ RECENT_MESSAGES_TO_AVOID = 5
 # this many minutes away. Decided in code, as the model ignored the rule.
 MIN_MINS_FOR_ANOTHER_DRINK = 20
 
+# Attempts at a rewrite before falling back to the original text, if Gemini
+# keeps naming a train class that isn't in the input.
+MAX_REWRITE_ATTEMPTS = 2
+
+UNKNOWN_TRAIN_RULE = (
+    "The train type is unknown. Never name a train class, unit number, "
+    "manufacturer or traction type (e.g. diesel, steam, electric)."
+)
+
 # How Gemini should react to each train class, ordered from least to most
 # exciting. Unit numbers are CCCNNN (class + number; rarely CCNNN).
 UNIT_CLASS_NOTES = {
@@ -175,23 +184,34 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "like *16:00*. Never use **double asterisks**. Bold only the time, "
             "origin and destination.\n"
             f"- DRINKS: {drinks_rule}\n"
-            + (f"- TRAIN: {unit_rule}\n" if unit_rule else "")
+            + f"- TRAIN: {unit_rule or UNKNOWN_TRAIN_RULE}\n"
             + "- Use fresh wording: don't reuse the openings, phrases or emoji "
             "combinations from these recently sent messages:\n"
             f"{recent}"
         )
-        response = self.client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=user_text,
-            config=types.GenerateContentConfig(
-                system_instruction=sys_instr,
-                temperature=1.2,
-                max_output_tokens=500,
-            ),
-        )
-        text = (response.text or "").strip()
-        if not text:
-            self._logger.warning(f"Gemini returned no text for: {user_text!r}")
+        allowed_classes = self._unit_classes(user_text)
+        for attempt in range(1, MAX_REWRITE_ATTEMPTS + 1):
+            response = self.client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=user_text,
+                config=types.GenerateContentConfig(
+                    system_instruction=sys_instr,
+                    temperature=1.2,
+                    max_output_tokens=500,
+                ),
+            )
+            text = (response.text or "").strip()
+            if not text:
+                self._logger.warning(f"Gemini returned no text for: {user_text!r}")
+                return None  # messenger falls back to the original text
+            invented = self._invented_classes(text, allowed_classes)
+            if not invented:
+                break
+            self._logger.warning(
+                f"Gemini invented train class(es) {invented} (attempt {attempt}/"
+                f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+            )
+        else:
             return None  # messenger falls back to the original text
         # WhatsApp bolds with single asterisks; Markdown-style **x** shows the
         # asterisks literally.
@@ -216,6 +236,12 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             self._logger.warning(f"Gemini output has numbers not in the input: {new_numbers}")
         self.recent_messages.append(text)
         return text
+
+    @staticmethod
+    def _invented_classes(text: str, allowed):
+        """Class numbers mentioned in ``text`` ("Class 150") not in ``allowed``."""
+        found = re.findall(r"\bclass\W{0,3}(\d{2,3})\b", text, flags=re.I)
+        return sorted(set(found) - set(allowed))
 
     @staticmethod
     def _unit_classes(text: str):
