@@ -22,8 +22,8 @@ services:
   # (see README); add "--no-include_allocation_data" to the command to
   # disable it. Set DEBUG_WHATSAPP_NUMBER in .env to have ERROR-level log
   # messages sent to a separate WhatsApp number; also add
-  # "--debug_internal_state" to the command below to send full tracked
-  # service state to that number on every change too (see README).
+  # "--debug_internal_state" to the command below to also send a diff of
+  # the bot's own state to that number on every change (see README).
   pub-crawl-bot:
     build: .
     command:
