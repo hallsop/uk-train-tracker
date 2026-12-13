@@ -49,6 +49,24 @@ RECENT_MESSAGES_TO_AVOID = 5
 # this many minutes away. Decided in code, as the model ignored the rule.
 MIN_MINS_FOR_ANOTHER_DRINK = 20
 
+# How Gemini should react to each train class, ordered from least to most
+# exciting. Unit numbers are CCCNNN (class + number; rarely CCNNN).
+UNIT_CLASS_NOTES = {
+    "165": "a Class 165 - perfectly normal for this line, nothing special",
+    "166": "a Class 166 - perfectly normal for this line, nothing special",
+    "158": (
+        "a Class 158 - mildly exciting: comfier seats, but an older train"
+    ),
+    "800": (
+        "a Class 800 - exciting, it's a big train! But the seats are "
+        "uncomfortable and it's made by evil Hitachi"
+    ),
+}
+UNKNOWN_CLASS_NOTE = (
+    "a Class {cls} - never seen on this line before! This is EXTREMELY "
+    "exciting, go wild about it"
+)
+
 
 class PubCrawlServiceCoordinator(ServiceCoordinator):
     def __init__(
@@ -135,6 +153,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         style = random.choice(STYLES)
         mins = self._mins_to_next_departure()
         drinks_rule = self._drinks_rule(mins)
+        unit_rule = self._unit_rule(user_text)
         recent = "\n".join(f"- {m}" for m in self.recent_messages) or "- (none yet)"
         sys_instr = (
             f"You rewrite train updates for friends on a UK pub crawl, in the voice of "
@@ -147,7 +166,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "call to attention before the train details.\n"
             "- At most 2-3 short lines.\n"
             "- Keep every time, platform, delay length and countdown from the input "
-            "exactly. Never add, remove or change any number. Only mention a "
+            "exactly. Never add, remove or change any number (except a train class "
+            "number from the TRAIN rule). Only mention a "
             "platform if the input gives one, and use exactly that number. Never "
             "invent reasons, buses or other facts.\n"
             "- Copy any URL from the input exactly, unformatted. Never add URLs.\n"
@@ -155,7 +175,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "like *16:00*. Never use **double asterisks**. Bold only the time, "
             "origin and destination.\n"
             f"- DRINKS: {drinks_rule}\n"
-            "- Use fresh wording: don't reuse the openings, phrases or emoji "
+            + (f"- TRAIN: {unit_rule}\n" if unit_rule else "")
+            + "- Use fresh wording: don't reuse the openings, phrases or emoji "
             "combinations from these recently sent messages:\n"
             f"{recent}"
         )
@@ -182,15 +203,43 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self._logger.info(
             f"Gemini rewrite (theme={THEMES[self.seed]!r}, style={style!r}, "
             f"next departure in {mins} min, drinks allowed="
-            f"{mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK})\n"
+            f"{mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK}, "
+            f"unit classes={self._unit_classes(user_text) or None})\n"
             f"IN: {user_text}\nOUT: {text}"
         )
-        new_numbers = self._new_numbers(user_text, text)
+        new_numbers = [
+            n for n in self._new_numbers(user_text, text)
+            if n not in self._unit_classes(user_text)
+        ]
         if new_numbers:
             # Logged only (not rejected): it could be harmless, e.g. "2 pints".
             self._logger.warning(f"Gemini output has numbers not in the input: {new_numbers}")
         self.recent_messages.append(text)
         return text
+
+    @staticmethod
+    def _unit_classes(text: str):
+        """Class numbers of any units in an allocation line ("Unit 166207+158830")."""
+        match = re.search(r"Unit ([\d+]+)", text)
+        if not match:
+            return []
+        units = [u for u in match.group(1).split("+") if len(u) in (5, 6)]
+        return list(dict.fromkeys(u[:-3] for u in units))
+
+    @classmethod
+    def _unit_rule(cls, text: str) -> Optional[str]:
+        classes = cls._unit_classes(text)
+        if not classes:
+            return None
+        known = list(UNIT_CLASS_NOTES)
+        # Most exciting first: unknown classes, then by position in the table.
+        classes.sort(key=lambda c: known.index(c) if c in known else len(known), reverse=True)
+        notes = [UNIT_CLASS_NOTES.get(c) or UNKNOWN_CLASS_NOTE.format(cls=c) for c in classes]
+        return (
+            "This train is " + "; also ".join(notes) + ". Keep the unit number "
+            "exactly as given, and match your excitement to this (react mostly "
+            f"to the most exciting one). You may say e.g. 'Class {classes[0]}'."
+        )
 
     @staticmethod
     def _new_numbers(original: str, rewritten: str):
