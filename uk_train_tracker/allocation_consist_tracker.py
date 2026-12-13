@@ -202,6 +202,7 @@ class AllocationConsistTracker:
                                         f"Unknown station type {start_dict.get('@LocationSubsidiaryTypeCode')}. Data was {tiploc}"
                                     )
                                 formation.start_tpl = tiploc
+                                unit_alloc.start_tpl = tiploc
 
                             dest_dict = (
                                 alloc.get("AllocationDestinationLocation", {})
@@ -215,10 +216,12 @@ class AllocationConsistTracker:
                                         f"Unknown station type {dest_dict.get('@LocationSubsidiaryTypeCode')}. Data was {tiploc}"
                                     )
                                 formation.dest_tpl = tiploc
+                                unit_alloc.dest_tpl = tiploc
 
                             dt = alloc.get("AllocationOriginDateTime")
                             if dt:
                                 formation.dt = datetime.fromisoformat(dt)
+                                unit_alloc.dt = formation.dt
 
                             # 4. Collect tracked units for updates after the full formation is parsed
                             unit = self._units.get_unit_by_id(unit_id)

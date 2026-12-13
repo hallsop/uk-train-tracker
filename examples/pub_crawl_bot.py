@@ -4,6 +4,7 @@ import logging
 import random
 import re
 from collections import deque
+from datetime import datetime
 from google.genai import types, Client
 from tenacity import (
     retry,
@@ -12,7 +13,7 @@ from tenacity import (
     retry_if_exception_type,
 )
 from google.api_core import exceptions
-from google_sheets_and_whatsapp import ServiceCoordinator
+from google_sheets_and_whatsapp import ServiceCoordinator, DEFAULT_FORMATION_DB
 from uk_train_tracker.feed_source import FeedSource
 from utils.whatsapp import WhatsappMessenger
 from typing import Optional
@@ -44,6 +45,10 @@ STYLES = [
 # How many recently sent messages to show Gemini so it avoids repeating them.
 RECENT_MESSAGES_TO_AVOID = 5
 
+# Gemini may only suggest another drink if the next departure is at least
+# this many minutes away. Decided in code, as the model ignored the rule.
+MIN_MINS_FOR_ANOTHER_DRINK = 20
+
 
 class PubCrawlServiceCoordinator(ServiceCoordinator):
     def __init__(
@@ -56,6 +61,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         track_allocations: bool = False,
         debug_whatsapp_number: Optional[str] = None,
         debug_internal_state: bool = False,
+        formation_db_path: str = DEFAULT_FORMATION_DB,
     ):
         super().__init__(
             spreadsheet,
@@ -66,6 +72,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             track_allocations=track_allocations,
             debug_whatsapp_number=debug_whatsapp_number,
             debug_internal_state=debug_internal_state,
+            formation_db_path=formation_db_path,
         )
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
@@ -86,6 +93,30 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self.seeds_used.add(self.seed)
         self._logger.info(f"Using theme {THEMES[self.seed]}")
 
+    def _mins_to_next_departure(self) -> Optional[int]:
+        """Minutes until the next (estimated) departure still to come."""
+        now = datetime.now()
+        with self.services.lock:
+            upcoming = [s.estimated_dt for s in self.services if s.estimated_dt > now]
+        if not upcoming:
+            return None
+        return int((min(upcoming) - now).total_seconds() // 60)
+
+    @staticmethod
+    def _drinks_rule(mins: Optional[int]) -> str:
+        if mins is None:
+            return "Don't suggest ordering more drinks."
+        if mins < MIN_MINS_FOR_ANOTHER_DRINK:
+            return (
+                f"The next train leaves in about {mins} minutes: do NOT suggest "
+                "buying, ordering or having another drink, pint or round. Tell "
+                "them to drink up and head for the platform instead."
+            )
+        return (
+            f"The next train is {mins} minutes away, so you may suggest "
+            "another pint or round."
+        )
+
     def _debug_extra_state(self):
         return {"🎨 Pub crawl": {"Theme": THEMES[self.seed]}}
 
@@ -102,6 +133,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         # style. A persistent chat fed the model its own earlier replies,
         # which it then copied, so every message came out the same.
         style = random.choice(STYLES)
+        mins = self._mins_to_next_departure()
+        drinks_rule = self._drinks_rule(mins)
         recent = "\n".join(f"- {m}" for m in self.recent_messages) or "- (none yet)"
         sys_instr = (
             f"You rewrite train updates for friends on a UK pub crawl, in the voice of "
@@ -114,11 +147,14 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "call to attention before the train details.\n"
             "- At most 2-3 short lines.\n"
             "- Keep every time, platform, delay length and countdown from the input "
-            "exactly. Never invent reasons, buses or other facts.\n"
+            "exactly. Never add, remove or change any number. Only mention a "
+            "platform if the input gives one, and use exactly that number. Never "
+            "invent reasons, buses or other facts.\n"
             "- Copy any URL from the input exactly, unformatted. Never add URLs.\n"
-            "- Bold only the time, origin and destination, using single asterisks.\n"
-            "- Under 15 mins to departure or delay: no suggesting more drinks. "
-            "Over 20 mins: you may suggest another pint.\n"
+            "- This is WhatsApp, not Markdown: bold with ONE asterisk each side, "
+            "like *16:00*. Never use **double asterisks**. Bold only the time, "
+            "origin and destination.\n"
+            f"- DRINKS: {drinks_rule}\n"
             "- Use fresh wording: don't reuse the openings, phrases or emoji "
             "combinations from these recently sent messages:\n"
             f"{recent}"
@@ -134,13 +170,35 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         )
         text = (response.text or "").strip()
         if not text:
+            self._logger.warning(f"Gemini returned no text for: {user_text!r}")
             return None  # messenger falls back to the original text
+        # WhatsApp bolds with single asterisks; Markdown-style **x** shows the
+        # asterisks literally.
+        text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text, flags=re.S)
         # Gemini sometimes drops the tracking link; put back any it lost.
         for url in re.findall(r"https?://\S+", user_text):
             if url not in text:
                 text += f"\n{url}"
+        self._logger.info(
+            f"Gemini rewrite (theme={THEMES[self.seed]!r}, style={style!r}, "
+            f"next departure in {mins} min, drinks allowed="
+            f"{mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK})\n"
+            f"IN: {user_text}\nOUT: {text}"
+        )
+        new_numbers = self._new_numbers(user_text, text)
+        if new_numbers:
+            # Logged only (not rejected): it could be harmless, e.g. "2 pints".
+            self._logger.warning(f"Gemini output has numbers not in the input: {new_numbers}")
         self.recent_messages.append(text)
         return text
+
+    @staticmethod
+    def _new_numbers(original: str, rewritten: str):
+        def numbers(text):
+            text = re.sub(r"https?://\S+", "", text)
+            return set(re.findall(r"\d+", text))
+
+        return sorted(numbers(rewritten) - numbers(original))
 
 
 def main():
@@ -195,6 +253,16 @@ def main():
             "connection shared with the Darwin feed."
         ),
     )
+    parser.add_argument(
+        "--formation_db",
+        type=str,
+        default=DEFAULT_FORMATION_DB,
+        help=(
+            "SQLite file to persist allocation/consist data in (keyed by "
+            "service UID and date), so it survives restarts and covers "
+            "services added to the sheet later."
+        ),
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -227,6 +295,7 @@ def main():
         track_allocations=args.include_allocation_data,
         debug_whatsapp_number=args.debug_whatsapp_number,
         debug_internal_state=args.debug_internal_state,
+        formation_db_path=args.formation_db,
     )
     try:
         coordinator.run()

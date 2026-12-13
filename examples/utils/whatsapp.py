@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Callable
 from threading import Thread
 from queue import Queue
@@ -8,6 +9,11 @@ from whatsapp_api_client_python import API as WhatsAppAPI
 # comfortably under that so we never fail to deliver (and never cause a
 # feedback loop via WhatsAppLogHandler reporting that failure).
 MAX_MESSAGE_LENGTH = 15000
+
+# Waits (seconds) between attempts when a send fails on a connection error or
+# server-side error (the client library only logs these, it doesn't raise).
+# About 2 minutes in total before giving up.
+SEND_RETRY_DELAYS = (5, 10, 20, 30, 60)
 
 
 class WhatsappMessenger:
@@ -51,13 +57,35 @@ class WhatsappMessenger:
                 msg = msg[:MAX_MESSAGE_LENGTH] + f"\n...[truncated, {omitted} chars omitted]"
             self._logger.info(f"Sending message: {msg}")
             try:
-                self.greenAPI.sending.sendMessage(self._target_number, msg)
+                self._send_with_retry(msg)
             except Exception as e:
                 # Keep the worker alive so later messages still go out.
                 self._logger.warning(f"Failed to send WhatsApp message: {e}")
             finally:
                 self._message_queue.task_done()
         self._logger.info("[Worker] Message queue drained and worker stopped.")
+
+    def _send_with_retry(self, msg):
+        for attempt, delay in enumerate((*SEND_RETRY_DELAYS, None), start=1):
+            response = self.greenAPI.sending.sendMessage(self._target_number, msg)
+            code = getattr(response, "code", None)
+            if code == 200:
+                if attempt > 1:
+                    self._logger.info(f"Message sent on attempt {attempt}")
+                return
+            # 4xx (other than rate limiting) means the request itself is bad,
+            # so retrying won't help.
+            retryable = code is None or code == 429 or code >= 500
+            if not retryable or delay is None or not self._running:
+                self._logger.error(
+                    f"Giving up sending WhatsApp message after {attempt} "
+                    f"attempt(s) (status {code}): {getattr(response, 'error', '')}"
+                )
+                return
+            self._logger.warning(
+                f"WhatsApp send failed (status {code}), retrying in {delay}s"
+            )
+            time.sleep(delay)
 
     def send_message(self, msg):
         """Helper to queue messages for the background worker."""

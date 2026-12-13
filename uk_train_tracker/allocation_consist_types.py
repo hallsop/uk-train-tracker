@@ -51,6 +51,11 @@ class Coach:
 class UnitAllocation:
     unit_id: VehicleId
     coaches: List[Coach] = field(default_factory=list)
+    # The section of the journey this unit is allocated to (one service can
+    # list several allocations, e.g. per section or at a reversal).
+    start_tpl: Optional[str] = None
+    dest_tpl: Optional[str] = None
+    dt: Optional[datetime] = None
 
 
 @dataclass

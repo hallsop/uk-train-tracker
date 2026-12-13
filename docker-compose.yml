@@ -48,6 +48,8 @@ services:
       - LDBSVWS_QUERY_SERVICE_API_KEY=${LDBSVWS_QUERY_SERVICE_API_KEY}
     volumes:
       - ./service_account.json:/app/service_account.json:ro
+      # Persisted allocation/consist data (see --formation_db).
+      - pub-crawl-formations:/app/data/formations
     depends_on:
       - kafka-relay
     restart: unless-stopped
@@ -77,3 +79,5 @@ services:
       - kafka-relay
     restart: unless-stopped
 
+volumes:
+  pub-crawl-formations:

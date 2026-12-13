@@ -3,7 +3,6 @@ import time
 import logging
 import os
 from datetime import datetime, timedelta
-from threading import Lock
 from typing import Dict, List, Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
@@ -14,13 +13,13 @@ from uk_train_tracker.unit_info import UnitGroup
 from uk_train_tracker.feed_source import FeedSource
 from utils.google_sheets import GoogleSheet
 from utils.whatsapp import WhatsappMessenger, WhatsAppLogHandler
+from utils.formation_store import FormationStore
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# How many service UIDs' worth of allocation/consist data to keep cached at
-# once when ``track_allocations`` is enabled, oldest evicted first.
-MAX_CACHED_FORMATIONS = 500
+# Where allocation/consist data is persisted when ``track_allocations`` is on.
+DEFAULT_FORMATION_DB = "data/formations/formations.sqlite3"
 
 # Safety margin before a service is treated as finished: it must be this
 # long past its scheduled arrival, with no Darwin data for this long either.
@@ -58,6 +57,7 @@ class ServiceCoordinator:
         track_allocations: bool = False,
         debug_whatsapp_number: Optional[str] = None,
         debug_internal_state: bool = False,
+        formation_db_path: str = DEFAULT_FORMATION_DB,
     ):
         """
         ``feed`` and ``messenger`` can be supplied to share a single Kafka
@@ -67,8 +67,10 @@ class ServiceCoordinator:
 
         If ``track_allocations`` is set, departure alerts are enriched with
         unit number/coach count/toilet info from the Allocation & Consist
-        feed, looked up by the service's UID (best-effort - consist data
-        may not exist yet for a given service).
+        feed, looked up by the service's UID and date (best-effort - consist
+        data may not exist yet for a given service). Every formation seen is
+        persisted to ``formation_db_path`` so services added later, or after
+        a restart, can still be matched.
 
         If ``debug_whatsapp_number`` is set, a second WhatsApp chat (reusing
         the same Green API instance/token) is used to report any ERROR-level
@@ -113,10 +115,10 @@ class ServiceCoordinator:
             feed=feed,
         )
 
-        self._formations_by_uid: Dict[str, ScheduleFormation] = {}
-        self._formations_lock = Lock()
+        self.formation_store: Optional[FormationStore] = None
         self.allocation_tracker: Optional[AllocationConsistTracker] = None
         if track_allocations:
+            self.formation_store = FormationStore(formation_db_path)
             self.allocation_tracker = AllocationConsistTracker(
                 units=UnitGroup([]),
                 formation_callback=self._on_formation,
@@ -125,18 +127,39 @@ class ServiceCoordinator:
         self.send_next_train_trigger = False
 
     def _on_formation(self, formation: ScheduleFormation):
-        """Caches every parsed consist formation by service UID, regardless
-        of whether any of its units are being watched elsewhere, so
-        ``_send_departure_alert`` can look one up for the service it's
+        """Persists every parsed consist formation by service UID and date,
+        regardless of whether any of its units are being watched elsewhere,
+        so ``_send_departure_alert`` can look one up for the service it's
         currently about to notify on."""
-        with self._formations_lock:
-            self._formations_by_uid[formation.uid] = formation
-            if len(self._formations_by_uid) > MAX_CACHED_FORMATIONS:
-                oldest_uid = next(iter(self._formations_by_uid))
-                del self._formations_by_uid[oldest_uid]
+        service_date = self.formation_store.put(formation)
+        with self.services.lock:
+            tracked = any(
+                s.uid == formation.uid and s.scheduled_dt.date() == service_date
+                for s in self.services
+            )
+        if tracked:
+            sections = "; ".join(
+                f"{u.unit_id} {u.start_tpl}→{u.dest_tpl} "
+                f"{u.dt.strftime('%H:%M') if u.dt else '?'}"
+                for u in formation.units
+            ) or "no units"
+            self._logger.info(
+                f"Allocation for tracked service {formation.uid} on "
+                f"{service_date}: {sections}"
+            )
+
+    def _get_formation(self, service: TrackedService) -> Optional[ScheduleFormation]:
+        if self.formation_store is None or not service.uid:
+            return None
+        try:
+            return self.formation_store.get(service.uid, service.scheduled_dt.date())
+        except Exception as e:
+            self._logger.warning(f"Formation lookup failed for {service.uid}: {e}")
+            return None
 
     def _format_allocation_info(self, formation: ScheduleFormation) -> str:
-        unit_ids = [u.unit_id for u in formation.units if u.unit_id]
+        # The same unit can be listed once per journey section; show it once.
+        unit_ids = list(dict.fromkeys(u.unit_id for u in formation.units if u.unit_id))
         if not unit_ids:
             return ""
         coach_count = sum(len(u.coaches) for u in formation.units)
@@ -298,8 +321,7 @@ class ServiceCoordinator:
         if service.last_delay_notif_mins:
             state["⏱️ Delay alerted"] = f"{service.last_delay_notif_mins}m"
         if self.allocation_tracker is not None and service.uid:
-            with self._formations_lock:
-                formation = self._formations_by_uid.get(service.uid)
+            formation = self._get_formation(service)
             info = self._format_allocation_info(formation) if formation else ""
             state["🚃 Allocation"] = info.replace(" | ", ", ") if info else "none yet"
         state["🏁 Finished after"] = (
@@ -372,8 +394,7 @@ class ServiceCoordinator:
             msg += f"\nTrack: {service.get_rtt_link()}"
 
         if self.allocation_tracker is not None and service.uid:
-            with self._formations_lock:
-                formation = self._formations_by_uid.get(service.uid)
+            formation = self._get_formation(service)
             if formation:
                 info = self._format_allocation_info(formation)
                 if info:
@@ -384,20 +405,38 @@ class ServiceCoordinator:
     def _handle_next_train(self):
         self.send_next_train_trigger = False
         next_s = self.services.get_next_service()
-        if next_s and not next_s.notified_next:
-            next_s.notified_next = True
-            diff = next_s.scheduled_dt - datetime.now()
+        if next_s is None:
+            self._logger.info("Next-train message skipped: no services left")
+            return
+        if next_s.notified_next:
+            self._logger.info(
+                f"Next-train message skipped: already sent for {next_s.get_id()}"
+            )
+            return
+        next_s.notified_next = True
+        diff = next_s.scheduled_dt - datetime.now()
 
-            if diff.total_seconds() > 0:
-                hours, rem = divmod(int(diff.total_seconds() // 60), 60)
-                time_str = f"{hours}h {rem}m" if hours > 0 else f"{rem}m"
-                msg = f"Your next service is the {next_s.time} to {next_s.dest.name}. You have {time_str} until then."
-                self.messenger.send_message(msg)
+        if diff.total_seconds() > 0:
+            hours, rem = divmod(int(diff.total_seconds() // 60), 60)
+            time_str = f"{hours}h {rem}m" if hours > 0 else f"{rem}m"
+            self._logger.info(
+                f"Next-train message for {next_s.get_id()} ({next_s.time} "
+                f"{next_s.start.crs}→{next_s.dest.crs}), {time_str} away"
+            )
+            msg = f"Your next service is the {next_s.time} to {next_s.dest.name}. You have {time_str} until then."
+            self.messenger.send_message(msg)
+        else:
+            self._logger.info(
+                f"Next-train message skipped: {next_s.get_id()} was due at "
+                f"{next_s.time}, already past"
+            )
 
     def cleanup(self):
         self.tracker.teardown()
         if self.allocation_tracker is not None:
             self.allocation_tracker.teardown()
+        if self.formation_store is not None:
+            self.formation_store.close()
         self.sheet.teardown()
         if self._owns_messenger:
             self.messenger.teardown()
