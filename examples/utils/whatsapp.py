@@ -36,12 +36,27 @@ class WhatsappMessenger:
                 self._message_queue.task_done()
                 break
             self._logger.info(f"Received message: {msg}")
-            msg = str(self.pre_message_processor(msg))
+            try:
+                processed = self.pre_message_processor(msg)
+            except Exception as e:
+                self._logger.warning(
+                    f"Message pre-processing failed ({e}); sending original text"
+                )
+                processed = None
+            # Never send an empty/"None" message if the processor (e.g. the
+            # Gemini rewrite) came back with nothing.
+            msg = str(processed) if processed and str(processed).strip() else str(msg)
             if len(msg) > MAX_MESSAGE_LENGTH:
                 omitted = len(msg) - MAX_MESSAGE_LENGTH
                 msg = msg[:MAX_MESSAGE_LENGTH] + f"\n...[truncated, {omitted} chars omitted]"
             self._logger.info(f"Sending message: {msg}")
-            self.greenAPI.sending.sendMessage(self._target_number, msg)
+            try:
+                self.greenAPI.sending.sendMessage(self._target_number, msg)
+            except Exception as e:
+                # Keep the worker alive so later messages still go out.
+                self._logger.warning(f"Failed to send WhatsApp message: {e}")
+            finally:
+                self._message_queue.task_done()
         self._logger.info("[Worker] Message queue drained and worker stopped.")
 
     def send_message(self, msg):
@@ -64,11 +79,18 @@ class WhatsAppLogHandler(logging.Handler):
     every try/except individually.
     """
 
+    # Errors from sending WhatsApp messages themselves are only logged
+    # locally: forwarding them would mean sending another WhatsApp message
+    # about a failed WhatsApp message, which can loop.
+    IGNORED_LOGGERS = ("whatsapp-api-client-python", "WhatsappMessenger")
+
     def __init__(self, messenger: WhatsappMessenger, level=logging.ERROR):
         super().__init__(level=level)
         self._messenger = messenger
 
     def emit(self, record: logging.LogRecord):
+        if record.name.startswith(self.IGNORED_LOGGERS):
+            return
         try:
             self._messenger.send_message(f"[{record.levelname}] {self.format(record)}")
         except Exception:

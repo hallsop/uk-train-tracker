@@ -2,6 +2,8 @@ import os
 import argparse
 import logging
 import random
+import re
+from collections import deque
 from google.genai import types, Client
 from tenacity import (
     retry,
@@ -25,6 +27,22 @@ THEMES = [
     "Heritage Steam Lines",
     "Freight Yards",
 ]
+
+
+# One is picked at random per message so consecutive messages differ in shape.
+STYLES = [
+    "a single punchy exclamation",
+    "a cheeky pun",
+    "a mock station tannoy announcement",
+    "a rhyming couplet",
+    "a dramatic, over-the-top warning",
+    "dry, deadpan understatement",
+    "a rallying toast to the group",
+    "a rhetorical question",
+]
+
+# How many recently sent messages to show Gemini so it avoids repeating them.
+RECENT_MESSAGES_TO_AVOID = 5
 
 
 class PubCrawlServiceCoordinator(ServiceCoordinator):
@@ -52,7 +70,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
         self.client = Client(api_key=os.environ.get("GEMINI_API_KEY"))
-        self.chat = None
+        self.recent_messages = deque(maxlen=RECENT_MESSAGES_TO_AVOID)
         self.set_seed()
 
     def arrived_callback(self, _):
@@ -66,8 +84,10 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             available_seeds = set(range(len(THEMES)))
         self.seed = random.choice(list(available_seeds))
         self.seeds_used.add(self.seed)
-        self.chat = None
         self._logger.info(f"Using theme {THEMES[self.seed]}")
+
+    def _debug_extra_state(self):
+        return [f"theme: {THEMES[self.seed]}"]
 
     @retry(
         # Wait 2^x * 2 seconds between retries, maxing at 60 seconds
@@ -78,40 +98,49 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         retry=retry_if_exception_type(exceptions.ResourceExhausted),
     )
     def alter_text_pub_train_style(self, user_text: str):
+        # Each message is a fresh, stateless request with a randomly picked
+        # style. A persistent chat fed the model its own earlier replies,
+        # which it then copied, so every message came out the same.
+        style = random.choice(STYLES)
+        recent = "\n".join(f"- {m}" for m in self.recent_messages) or "- (none yet)"
         sys_instr = (
-            f"BASE YOUR MESSAGE AROUND THIS THEME: Trains: '{THEMES[self.seed]}'. "
-            "Your goal is to rewrite a train update for a group on a UK pub crawl. "
-            "1. VOICE: Adopt the specific vocabulary, tone, and slang of your theme. "
-            "2. CONTENT: Blend this theme with British pub culture (pints, ales, cheers). "
-            "3. Use plenty of emojis, keeping to themes above"
-            "4. RULES: "
-            "   - The existing message should form the first part of the output and only be lightly modified if you wish. Never prepend with an intro."
-            "   - Keep it short (2-3 lines max). "
-            "   - NO Markdown on URLs. Keep them raw. Never add a URL if it isn't in the message"
-            "   - Only bold *Time*, *Origin*, and *Destination*. Use single asterisks. "
-            "   - NEVER say 'making tracks'. "
-            "   - Do not start with filler words like 'Right', 'Listen up', or 'Here is'. "
-            "   - Do not suggest there is a replacement bus when there isn't"
-            "   - NEVER remove the number of hours/minutes a delay is, or how long it is until the next train"
-            "   - Never invent a reason for a delay."
-            "5. CRITICAL TIME LOGIC: "
-            "   - If scheduled to depart in, or delayed by < 15 mins: Do NOT suggest more drinks. "
-            "   - If scheduled to depart in, or delayed by > 20 mins: You may suggest another pint. "
-            "INPUT MESSAGE:"
+            f"You rewrite train updates for friends on a UK pub crawl, in the voice of "
+            f"this train theme: '{THEMES[self.seed]}'. Blend in British pub culture "
+            "(pints, ales, rounds, last orders) and a few fitting emojis.\n"
+            f"STYLE FOR THIS MESSAGE: {style}.\n"
+            "RULES:\n"
+            "- Begin with the input message's own first words, then the train details "
+            "(lightly reworded at most), then add your themed line. No greeting or "
+            "call to attention before the train details.\n"
+            "- At most 2-3 short lines.\n"
+            "- Keep every time, platform, delay length and countdown from the input "
+            "exactly. Never invent reasons, buses or other facts.\n"
+            "- Copy any URL from the input exactly, unformatted. Never add URLs.\n"
+            "- Bold only the time, origin and destination, using single asterisks.\n"
+            "- Under 15 mins to departure or delay: no suggesting more drinks. "
+            "Over 20 mins: you may suggest another pint.\n"
+            "- Use fresh wording: don't reuse the openings, phrases or emoji "
+            "combinations from these recently sent messages:\n"
+            f"{recent}"
         )
-        if not self.chat:
-            self.chat = self.client.chats.create(
-                model="gemini-3.5-flash-lite",
-                config=types.GenerateContentConfig(
-                    system_instruction=sys_instr,
-                    temperature=1.1,
-                    max_output_tokens=500,
-                ),
-            )
-
-        response = self.chat.send_message(user_text)
-
-        return response.text
+        response = self.client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=user_text,
+            config=types.GenerateContentConfig(
+                system_instruction=sys_instr,
+                temperature=1.2,
+                max_output_tokens=500,
+            ),
+        )
+        text = (response.text or "").strip()
+        if not text:
+            return None  # messenger falls back to the original text
+        # Gemini sometimes drops the tracking link; put back any it lost.
+        for url in re.findall(r"https?://\S+", user_text):
+            if url not in text:
+                text += f"\n{url}"
+        self.recent_messages.append(text)
+        return text
 
 
 def main():
@@ -147,8 +176,9 @@ def main():
         action=argparse.BooleanOptionalAction,
         default=False,
         help=(
-            "Also send the full raw internal state of every tracked "
-            "service to --debug_whatsapp_number whenever it changes "
+            "Also send a diff of the app's own state (resolved IDs and "
+            "alerts sent per service) to --debug_whatsapp_number whenever "
+            "it changes "
             "(always logged locally regardless of this flag)."
         ),
     )

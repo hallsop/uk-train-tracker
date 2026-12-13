@@ -3,6 +3,8 @@ import requests
 
 from uk_train_tracker.constants import LDBSVWS_API_URLS
 
+REQUEST_TIMEOUT = 10  # seconds
+
 
 def get_station_info(crs):
     url = f"{LDBSVWS_API_URLS.STATION_INFO}/stations/{crs}"
@@ -11,7 +13,7 @@ def get_station_info(crs):
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0",
     }
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
     data = response.json()
     return data
 
@@ -23,13 +25,13 @@ def find_service_rid(uid, sdd):
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0",
     }
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
     data = response.json()
-    if not data:
-        return None
-    assert len(data.get("serviceList")) == 1
-    assert data.get("serviceList")[0]["uid"] == uid
-    return data.get("serviceList")[0]["rid"]
+    # serviceList is null/empty when the UID isn't running on that date
+    for service in (data or {}).get("serviceList") or []:
+        if service.get("uid") == uid:
+            return service.get("rid")
+    return None
 
 
 def find_service_details(rid):
@@ -39,7 +41,7 @@ def find_service_details(rid):
         "Accept": "application/json",
         "User-Agent": "Mozilla/5.0",
     }
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
     data = response.json()
     if not data:
         return None

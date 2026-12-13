@@ -60,6 +60,8 @@ class Service:
         self.late_reason: Optional[LateReason] = None
         self.diverted_reason: Optional[DivertedReason] = None
         self.deleted = False
+        # time.time() of the last Darwin message received for this service's RID
+        self.last_darwin_update: Optional[float] = None
 
     @classmethod
     def from_dict(cls, data: Dict):
@@ -136,13 +138,17 @@ class Service:
 
     def check_for_update(self):
         uids = CIF_TIMETABLE.find_service_uid(
-            self.start, self.time, self.dest, sdd=self._date, update=True
+            self.start, self.time, self.dest, date=self._date, update=True
         )
         for uid in uids:
             rid = self._resolve_rid(uid)
             if rid:
-                self.uid = uid
+                self.uid = UID(uid)
                 self.rid = rid
+                self.service_details = find_service_details(rid) or []
+                stop = self.get_stop_details(self.start)
+                if stop and stop.get("platform"):
+                    self.platform = Platform(stop.get("platform"))
                 break
 
     def get_rtt_link(self, detailed=False):
@@ -190,6 +196,15 @@ class ServiceGroup:
             self._logger.info(
                 f"Now tracking service {service.rid}: {service.time} from {service.start.crs} to {service.dest.crs}"
             )
+
+    def reindex_service(self, service: Service, old_rid: Optional[RID]):
+        """Call after a tracked service's ``rid`` changes, so Darwin
+        updates (looked up by RID) reach it."""
+        with self.lock:
+            bucket = self._services_by_rid.get(old_rid, [])
+            if service in bucket:
+                bucket.remove(service)
+            self._services_by_rid.setdefault(service.rid, []).append(service)
 
     def remove_service(self, service: Service):
         with self.lock:

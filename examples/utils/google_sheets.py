@@ -22,6 +22,7 @@ class GoogleSheet:
         self._services = services
         self._service_class = service_class
         self._update_interval = 60
+        self._warned_rows = set()
         self._running = True
         self._thread = Thread(target=self.sync_worker)
         self._thread.start()
@@ -37,6 +38,7 @@ class GoogleSheet:
             still_present = {s.get_id(): False for s in self._services}
 
             for item in data:
+                row_id = None
                 try:
                     row_id = f"{item.get('START')}_{item.get('DEST')}_{item.get('DATE')}_{item.get('TIME')}"
 
@@ -48,34 +50,49 @@ class GoogleSheet:
                             self._logger.debug(
                                 f"Resolving missing IDs for today's service: {service.get_id()}"
                             )
+                            old_rid = service.rid
                             service.check_for_update()
+                            if service.rid != old_rid:
+                                self._services.reindex_service(service, old_rid)
                     else:
-                        self._logger.debug(
-                            f"New service detected: {item.get('TIME')} {item.get('START')}->{item.get('DEST')}"
-                        )
-                        new_service = self._service_class.from_dict(item)
+                        # Check the date before building the Service, since
+                        # construction scans the CIF timetable and calls
+                        # LDBSVWS - too costly to repeat every sync for past
+                        # (or already finished and removed) rows.
                         try:
                             service_dt = datetime.strptime(
                                 f"{item.get('DATE')} {item.get('TIME')}",
                                 "%d/%m/%Y %H:%M",
                             )
-                            if service_dt > datetime.now():
-                                self._services.add_service(new_service)
-                            else:
-                                self._logger.debug(
-                                    f"Skipping service in the past: {item.get('TIME')} {item.get('START')}->{item.get('DEST')}"
-                                )
                         except Exception as dt_e:
-                            self._logger.warning(
-                                f"Skipping service due to date/time parse error: {dt_e}"
+                            self._warn_once(
+                                row_id, f"Skipping service due to date/time parse error: {dt_e}"
                             )
+                            continue
+                        if service_dt <= datetime.now():
+                            continue
+                        self._logger.debug(
+                            f"New service detected: {item.get('TIME')} {item.get('START')}->{item.get('DEST')}"
+                        )
+                        self._services.add_service(self._service_class.from_dict(item))
                 except Exception as e:
-                    self._logger.warning(f"Skipping row due to error: {e}")
+                    self._warn_once(
+                        row_id, f"Skipping row {row_id} due to error: {e}", exc_info=True
+                    )
             for key, value in still_present.items():
                 if not value:
                     # service removed
                     service = existing_map[key]
                     self._services.remove_service(service)
+
+    def _warn_once(self, row_id, message, exc_info=False):
+        """Logs a row warning only the first time it occurs for that row,
+        since pull() runs every minute and would otherwise repeat it."""
+        key = (row_id, message)
+        if key in self._warned_rows:
+            return
+        self._warned_rows.add(key)
+        self._logger.warning(message, exc_info=exc_info)
 
     def push(self):
         """

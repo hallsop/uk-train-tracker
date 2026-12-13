@@ -2,9 +2,9 @@ import argparse
 import time
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.darwin_tracker import DarwinTracker
@@ -21,6 +21,10 @@ load_dotenv()
 # How many service UIDs' worth of allocation/consist data to keep cached at
 # once when ``track_allocations`` is enabled, oldest evicted first.
 MAX_CACHED_FORMATIONS = 500
+
+# Safety margin before a service is treated as finished: it must be this
+# long past its scheduled arrival, with no Darwin data for this long either.
+FINISHED_BUFFER = timedelta(minutes=30)
 
 
 class TrackedService(Service):
@@ -69,9 +73,10 @@ class ServiceCoordinator:
         If ``debug_whatsapp_number`` is set, a second WhatsApp chat (reusing
         the same Green API instance/token) is used to report any ERROR-level
         log record raised anywhere in the process. If ``debug_internal_state``
-        is also set, the full raw state of every tracked service is sent to
-        that same number too, whenever it changes (the state is always
-        logged locally on change regardless of this flag).
+        is also set, a high-level summary of the app's own state (resolved
+        IDs and alerts sent per service) is sent to that same number as a
+        diff whenever it changes (it is always logged locally on change
+        regardless of this flag).
         """
         self._logger = logging.getLogger(self.__class__.__name__)
         self._owns_messenger = messenger is None
@@ -223,6 +228,15 @@ class ServiceCoordinator:
 
             if service.arrived:
                 to_remove.append(service)
+            elif self._is_finished(service, now):
+                # Darwin never reported the arrival (e.g. feed outage), so
+                # treat it as arrived to move on to the next train.
+                self._logger.info(
+                    f"Service {service.get_id()} is past its scheduled arrival "
+                    "with no recent Darwin data; treating as finished."
+                )
+                self.arrived_callback(service)
+                to_remove.append(service)
 
         if self.send_next_train_trigger:
             self._handle_next_train()
@@ -232,32 +246,60 @@ class ServiceCoordinator:
 
         self._check_internal_state()
 
-    def _format_service_debug(self, service: TrackedService) -> str:
-        """Full raw dump of a tracked service's fields (not a summary).
+    def _scheduled_end(self, service: TrackedService) -> datetime:
+        """Scheduled arrival at this leg's destination, from the stop list.
+        Falls back to the scheduled departure if it isn't known."""
+        stop = service.get_stop_details(service.dest) if service.service_details else None
+        for key in ("sta", "std"):
+            value = (stop or {}).get(key)
+            if not value:
+                continue
+            try:
+                return datetime.fromisoformat(value).replace(tzinfo=None)
+            except ValueError:
+                pass
+            try:
+                end = datetime.strptime(f"{service.date} {value[:5]}", "%d/%m/%Y %H:%M")
+                # Arrival after midnight
+                return end + timedelta(days=1) if end < service.scheduled_dt else end
+            except ValueError:
+                pass
+        return service.scheduled_dt
 
-        ``service_details`` is the raw Darwin/CIF stop-by-stop feed (every
-        station, every CIS timing/flag field) and is condensed down to just
-        the fields the app actually reads off a stop (``tiploc``, used to
-        match a station; ``platform``, used for the initial platform) -
-        otherwise this dump is enormous and mostly noise.
-        """
-        fields = {k: v for k, v in vars(service).items() if not k.startswith("_")}
-        if "service_details" in fields:
-            fields["service_details"] = [
-                {
-                    "tiploc": stop.get("tiploc"),
-                    "crs": stop.get("crs"),
-                    "locationName": stop.get("locationName"),
-                    "platform": stop.get("platform"),
-                }
-                for stop in fields["service_details"]
-            ]
-        rendered = ", ".join(f"{k}={v!r}" for k, v in fields.items())
-        return f"{service.get_id()}: {{{rendered}}}"
+    def _is_finished(self, service: TrackedService, now: datetime) -> bool:
+        """A service is finished once its scheduled arrival plus a safety
+        buffer has passed, unless Darwin is still sending data for it."""
+        if now < self._scheduled_end(service) + FINISHED_BUFFER:
+            return False
+        last = service.last_darwin_update
+        if last is not None and time.time() - last < FINISHED_BUFFER.total_seconds():
+            return False
+        return True
+
+    def _format_service_debug(self, service: TrackedService) -> str:
+        """One high-level line per service, covering only state this app
+        owns (resolved IDs and which alerts have been sent) - not the raw
+        Darwin/station data, which is noisy and changes constantly."""
+
+        def tick(flag):
+            return "✓" if flag else "✗"
+
+        delay = service.last_delay_notif_mins
+        return (
+            f"{service.date} {service.time} {service.start.crs}→{service.dest.crs}"
+            f" | uid {service.uid or '-'} rid {'✓' if service.rid else '✗'}"
+            f" | alerts 15m{tick(service.notified_15)} 5m{tick(service.notified_5)}"
+            f" next{tick(service.notified_next)}"
+            + (f" | delay alerted {delay}m" if delay else "")
+        )
+
+    def _debug_extra_state(self) -> List[str]:
+        """Coordinator-level state lines; subclasses can add their own."""
+        return []
 
     def _check_internal_state(self):
         """
-        Builds a full raw snapshot of every tracked service and, if it
+        Builds a high-level snapshot of the app's own state and, if it
         differs from the last snapshot taken, logs the full snapshot
         locally (always) and sends just the per-service lines that were
         added/changed/removed to the debug WhatsApp number (only if
@@ -266,7 +308,9 @@ class ServiceCoordinator:
         """
         is_first_check = self._last_state_snapshot is None
         old_lines = self._last_state_snapshot.splitlines() if self._last_state_snapshot else []
-        new_lines = [self._format_service_debug(s) for s in self.services]
+        new_lines = self._debug_extra_state() + [
+            self._format_service_debug(s) for s in self.services
+        ]
         snapshot = "\n".join(new_lines)
         if snapshot == self._last_state_snapshot:
             return
@@ -353,8 +397,9 @@ def main():
         action=argparse.BooleanOptionalAction,
         default=False,
         help=(
-            "Also send the full raw internal state of every tracked "
-            "service to --debug_whatsapp_number whenever it changes "
+            "Also send a diff of the app's own state (resolved IDs and "
+            "alerts sent per service) to --debug_whatsapp_number whenever "
+            "it changes "
             "(always logged locally regardless of this flag)."
         ),
     )

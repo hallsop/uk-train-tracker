@@ -145,6 +145,7 @@ class DarwinTracker:
                                     sched.rid
                                 )
                                 for target_service in target_services:
+                                    target_service.last_darwin_update = time.time()
                                     self._update_service_with_schedule(
                                         target_service, sched
                                     )
@@ -158,6 +159,7 @@ class DarwinTracker:
                                 status.rid
                             )
                             for target_service in target_services:
+                                target_service.last_darwin_update = time.time()
                                 self._update_service_with_status(target_service, status)
                 except Exception as e:
                     self._logger.error(f"Error processing Darwin message: {e}")
