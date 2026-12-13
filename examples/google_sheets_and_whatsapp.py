@@ -96,7 +96,7 @@ class ServiceCoordinator:
         self.debug_messenger: Optional[WhatsappMessenger] = None
         self._debug_log_handler: Optional[WhatsAppLogHandler] = None
         self._debug_internal_state = debug_internal_state
-        self._last_state_snapshot: Optional[str] = None
+        self._last_debug_state: Optional[Dict[str, Dict[str, str]]] = None
         if debug_whatsapp_number:
             self.debug_messenger = WhatsappMessenger(
                 instance_id=os.environ.get("WHATSAPP_INSTANCE_ID"),
@@ -276,59 +276,90 @@ class ServiceCoordinator:
             return False
         return True
 
-    def _format_service_debug(self, service: TrackedService) -> str:
-        """One high-level line per service, covering only state this app
-        owns (resolved IDs and which alerts have been sent) - not the raw
-        Darwin/station data, which is noisy and changes constantly."""
+    def _service_state(self, service: TrackedService) -> Dict[str, str]:
+        """High-level state this app owns for one service (resolved IDs,
+        alerts sent, allocation, when it'll be treated as finished) - not
+        the raw Darwin/station data, which is noisy and changes constantly.
+        Values that change every second (e.g. time since the last Darwin
+        message) are left out, as they'd trigger a diff every loop."""
 
         def tick(flag):
-            return "✓" if flag else "✗"
+            return "✅" if flag else "❌"
 
-        delay = service.last_delay_notif_mins
-        return (
-            f"{service.date} {service.time} {service.start.crs}→{service.dest.crs}"
-            f" | uid {service.uid or '-'} rid {'✓' if service.rid else '✗'}"
-            f" | alerts 15m{tick(service.notified_15)} 5m{tick(service.notified_5)}"
-            f" next{tick(service.notified_next)}"
-            + (f" | delay alerted {delay}m" if delay else "")
-        )
+        state = {
+            "🆔 UID": service.uid or "-",
+            "🔗 RID": tick(service.rid),
+            "📡 Darwin data": tick(service.last_darwin_update is not None),
+            "🔔 Alerts": (
+                f"15m{tick(service.notified_15)} 5m{tick(service.notified_5)} "
+                f"next{tick(service.notified_next)}"
+            ),
+        }
+        if service.last_delay_notif_mins:
+            state["⏱️ Delay alerted"] = f"{service.last_delay_notif_mins}m"
+        if self.allocation_tracker is not None and service.uid:
+            with self._formations_lock:
+                formation = self._formations_by_uid.get(service.uid)
+            info = self._format_allocation_info(formation) if formation else ""
+            state["🚃 Allocation"] = info.replace(" | ", ", ") if info else "none yet"
+        state["🏁 Finished after"] = (
+            self._scheduled_end(service) + FINISHED_BUFFER
+        ).strftime("%H:%M")
+        return state
 
-    def _debug_extra_state(self) -> List[str]:
-        """Coordinator-level state lines; subclasses can add their own."""
-        return []
+    def _debug_extra_state(self) -> Dict[str, Dict[str, str]]:
+        """Coordinator-level state entries; subclasses can add their own."""
+        return {}
+
+    def _debug_state(self) -> Dict[str, Dict[str, str]]:
+        state = self._debug_extra_state()
+        for service in self.services:
+            key = (
+                f"🚆 {service.date[:5]} {service.time} "
+                f"{service.start.crs}→{service.dest.crs}"
+            )
+            state[key] = self._service_state(service)
+        return state
+
+    @staticmethod
+    def _render_state(key: str, fields: Dict[str, str]) -> str:
+        return key + "".join(f"\n   {k}: {v}" for k, v in fields.items())
 
     def _check_internal_state(self):
         """
         Builds a high-level snapshot of the app's own state and, if it
-        differs from the last snapshot taken, logs the full snapshot
-        locally (always) and sends just the per-service lines that were
-        added/changed/removed to the debug WhatsApp number (only if
-        ``debug_internal_state`` was enabled) - the full dump is too long
-        for a WhatsApp message.
+        differs from the last snapshot taken, logs it locally (always) and
+        sends what was added/changed/removed to the debug WhatsApp number
+        (only if ``debug_internal_state`` was enabled).
         """
-        is_first_check = self._last_state_snapshot is None
-        old_lines = self._last_state_snapshot.splitlines() if self._last_state_snapshot else []
-        new_lines = self._debug_extra_state() + [
-            self._format_service_debug(s) for s in self.services
-        ]
-        snapshot = "\n".join(new_lines)
-        if snapshot == self._last_state_snapshot:
+        old = self._last_debug_state
+        new = self._debug_state()
+        if new == old:
             return
-        self._last_state_snapshot = snapshot
-        self._logger.info(f"Internal state changed:\n{snapshot}")
-        # Skip sending a diff on the very first check: every tracked service
-        # would show up as "added", which is really just the whole state
-        # dump in disguise (and can be large enough to exceed WhatsApp's
-        # message length limit). Only the baseline is recorded here; later
-        # changes are reported as real diffs.
-        if self._debug_internal_state and self.debug_messenger is not None and not is_first_check:
-            old_set, new_set = set(old_lines), set(new_lines)
-            diff_lines = [f"- {line}" for line in old_lines if line not in new_set]
-            diff_lines += [f"+ {line}" for line in new_lines if line not in old_set]
-            if diff_lines:
-                self.debug_messenger.send_message(
-                    "[STATE DIFF]\n" + "\n".join(diff_lines)
-                )
+        self._last_debug_state = new
+        self._logger.info(
+            "Internal state changed:\n"
+            + "\n".join(self._render_state(k, v) for k, v in new.items())
+        )
+        # Skip the very first check: everything would show up as "added",
+        # i.e. a full state dump. Later changes are reported as diffs.
+        if old is None or not self._debug_internal_state or self.debug_messenger is None:
+            return
+        lines = []
+        for key, fields in new.items():
+            if key not in old:
+                lines.append("➕ " + self._render_state(key, fields))
+            elif fields != old[key]:
+                lines.append(f"✏️ {key}")
+                for label in list(old[key]) + [l for l in fields if l not in old[key]]:
+                    before, after = old[key].get(label), fields.get(label)
+                    if before != after:
+                        lines.append(f"   {label}: {before or '-'} → {after or '-'}")
+        for key in old:
+            if key not in new:
+                lines.append(f"➖ {key}")
+        if lines:
+            self.debug_messenger.send_message("🛠️ *State changed*\n" + "\n".join(lines))
 
     def _send_departure_alert(self, service: TrackedService, mins: int):
         status = "will depart" if service.estimated_dep else "is scheduled to depart"

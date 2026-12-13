@@ -87,7 +87,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self._logger.info(f"Using theme {THEMES[self.seed]}")
 
     def _debug_extra_state(self):
-        return [f"theme: {THEMES[self.seed]}"]
+        return {"🎨 Pub crawl": {"Theme": THEMES[self.seed]}}
 
     @retry(
         # Wait 2^x * 2 seconds between retries, maxing at 60 seconds
