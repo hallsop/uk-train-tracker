@@ -373,7 +373,7 @@ class Schedule:
                 if data.get("cancelReason")
                 else None
             ),
-            deleted=data.get("deleted") != "false",
+            deleted=data.get("deleted") == "true",
             diverted_via=(
                 Station.from_tpl(data.get("DivertedVia"))
                 if data.get("DivertedVia")
