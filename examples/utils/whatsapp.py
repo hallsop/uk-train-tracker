@@ -112,15 +112,36 @@ class WhatsAppLogHandler(logging.Handler):
     # about a failed WhatsApp message, which can loop.
     IGNORED_LOGGERS = ("whatsapp-api-client-python", "WhatsappMessenger")
 
+    # Errors from the same line of code are forwarded at most once per this
+    # many seconds (repeats are counted and reported with the next one), so
+    # an error hit on every message can't flood the chat.
+    RATE_LIMIT_S = 600
+
     def __init__(self, messenger: WhatsappMessenger, level=logging.ERROR):
         super().__init__(level=level)
         self._messenger = messenger
+        # (logger, file, line) -> (time last forwarded, repeats suppressed)
+        self._last_sent = {}
 
     def emit(self, record: logging.LogRecord):
         if record.name.startswith(self.IGNORED_LOGGERS):
             return
         try:
-            self._messenger.send_message(f"[{record.levelname}] {self.format(record)}")
+            key = (record.name, record.pathname, record.lineno)
+            last, suppressed = self._last_sent.get(key, (0.0, 0))
+            if record.created - last < self.RATE_LIMIT_S:
+                self._last_sent[key] = (last, suppressed + 1)
+                return
+            self._last_sent[key] = (record.created, 0)
+            note = (
+                f"\n(+{suppressed} similar since last report; "
+                f"muted for {self.RATE_LIMIT_S // 60} min)"
+                if suppressed
+                else ""
+            )
+            self._messenger.send_message(
+                f"[{record.levelname}] {self.format(record)}{note}"
+            )
         except Exception:
             # Never let error-reporting itself crash the app.
             pass

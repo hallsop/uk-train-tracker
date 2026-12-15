@@ -19,7 +19,12 @@ from uk_train_tracker.darwin_types import (
     Schedule,
     TrainStatus,
     PassengerLocationType,
+    ensure_list,
 )
+
+# A given processing error is logged in full (traceback + raw message) at
+# most once per this many seconds; repeats in between are only counted.
+ERROR_LOG_INTERVAL_S = 600
 
 
 class DarwinTracker:
@@ -46,6 +51,8 @@ class DarwinTracker:
         self._process_queue = Queue(maxsize=10000)
 
         self._latencies = deque(maxlen=100)
+        # error key -> (time last logged, repeats suppressed since)
+        self._process_errors = {}
         self._last_log_time = time.time()
         self._log_interval = 10
 
@@ -86,6 +93,28 @@ class DarwinTracker:
             self._consumer_thread.start()
 
         self._process_thread.start()
+
+    def _log_process_error(self, e: Exception, uR):
+        """Logs a processing error with its traceback and the raw message,
+        but only once per ``ERROR_LOG_INTERVAL_S`` for the same error, so a
+        systematic failure can't flood the logs (or the debug WhatsApp)."""
+        key = f"{type(e).__name__}: {e}"
+        now = time.time()
+        errors = self._process_errors
+        last_logged, suppressed = errors.get(key, (0.0, 0))
+        if now - last_logged < ERROR_LOG_INTERVAL_S:
+            errors[key] = (last_logged, suppressed + 1)
+            return
+        errors[key] = (now, 0)
+        raw = json.dumps(uR, default=str)
+        if len(raw) > 2000:
+            raw = raw[:2000] + "...[truncated]"
+        repeats = f" ({suppressed} more since last report)" if suppressed else ""
+        self._logger.exception(
+            f"Error processing Darwin message: {key}{repeats}. "
+            f"Further repeats suppressed for {ERROR_LOG_INTERVAL_S // 60} min. "
+            f"Message: {raw}"
+        )
 
     def _handle_message(self, msg):
         """Decode a raw Darwin Kafka message and enqueue it for processing."""
@@ -151,18 +180,21 @@ class DarwinTracker:
                                     )
                     # TODO: Handle alerts (trainAlert)
 
-                    if "TS" in uR:
-                        ts = uR["TS"]
-                        status = TrainStatus.from_dict(ts)
+                    # One message can carry a single TS or a list of them.
+                    for ts in ensure_list(uR.get("TS")):
                         with self._services.lock:
                             target_services = self._services.get_services_by_rid(
-                                status.rid
+                                ts.get("rid")
                             )
+                            # Only parse statuses for services we track.
+                            if not target_services:
+                                continue
+                            status = TrainStatus.from_dict(ts)
                             for target_service in target_services:
                                 target_service.last_darwin_update = time.time()
                                 self._update_service_with_status(target_service, status)
                 except Exception as e:
-                    self._logger.error(f"Error processing Darwin message: {e}")
+                    self._log_process_error(e, uR)
                 finally:
                     self._process_queue.task_done()
 
