@@ -318,6 +318,11 @@ class ServiceCoordinator:
                 f"next{tick(service.notified_next)}"
             ),
         }
+        platform = service.platform.number if service.platform else None
+        if platform and service.platform.platsup:
+            platform += " (hidden from public)"
+        state["🛤️ Platform"] = platform or "-"
+        state.update(self._darwin_state(service))
         if service.last_delay_notif_mins:
             state["⏱️ Delay alerted"] = f"{service.last_delay_notif_mins}m"
         if self.allocation_tracker is not None and service.uid:
@@ -327,6 +332,31 @@ class ServiceCoordinator:
         state["🏁 Finished after"] = (
             self._scheduled_end(service) + FINISHED_BUFFER
         ).strftime("%H:%M")
+        return state
+
+    @staticmethod
+    def _darwin_state(service: TrackedService) -> Dict[str, str]:
+        """Darwin info we act on for this service's start/destination,
+        only included once set so normal services stay compact."""
+
+        def reason(r):
+            return (r.reason_string or r.reason_code) if r else None
+
+        state = {}
+        if service.estimated_dep:
+            state["⏰ Expected departure"] = str(service.estimated_dep)
+        if service.departed:
+            state["🚦 Departed"] = "✅"
+        if service.arrived:
+            state["🏁 Arrived"] = "✅"
+        if service.cancelled:
+            state["❌ Cancelled"] = reason(service.cancel_reason) or "✅"
+        if service.late_reason:
+            state["⚠️ Delay reason"] = reason(service.late_reason)
+        if service.diverted_reason:
+            state["🔀 Diverted"] = reason(service.diverted_reason)
+        if service.deleted:
+            state["🗑️ Deleted"] = "✅"
         return state
 
     def _debug_extra_state(self) -> Dict[str, Dict[str, str]]:

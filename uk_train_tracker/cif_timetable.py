@@ -10,6 +10,8 @@ from google.cloud import storage
 
 class CifTimetable:
     CHECK_INTERVAL = 60  # Seconds
+    # Timetable folders for dates older than this many days are deleted.
+    KEEP_PAST_DAYS = 2
 
     def __init__(self):
         self._logger = logging.getLogger(self.__class__.__name__)
@@ -64,7 +66,6 @@ class CifTimetable:
 
             folder_date = self.get_target_date_from_blob(blob, is_update=is_update)
             target_path = os.path.join(download_path, folder_date)
-            destination_file = os.path.join(target_path, source_blob_name)
             generation_marker = os.path.join(target_path, ".generation")
 
             if os.path.exists(target_path):
@@ -83,27 +84,44 @@ class CifTimetable:
                 self._logger.info(
                     f"[GCP] Update timetable changed for {folder_date}, re-downloading..."
                 )
-                shutil.rmtree(target_path)
+            else:
+                self._logger.info(
+                    f"[GCP] New Timetable detected. Downloading for {folder_date}..."
+                )
 
-            self._logger.info(
-                f"[GCP] New Timetable detected. Downloading for {folder_date}..."
-            )
-            os.makedirs(target_path, exist_ok=True)
-            blob.download_to_filename(destination_file)
+            # Download into a temporary folder and only move it into place
+            # once complete, so an interrupted download (e.g. a restart)
+            # never leaves a partial folder that looks like a cached copy.
+            tmp_path = target_path + ".partial"
+            shutil.rmtree(tmp_path, ignore_errors=True)
+            os.makedirs(tmp_path)
+            tmp_file = os.path.join(tmp_path, os.path.basename(source_blob_name))
+            blob.download_to_filename(tmp_file)
 
             if extract:
-                with zipfile.ZipFile(destination_file, "r") as zip_ref:
-                    zip_ref.extractall(target_path)
-                os.remove(destination_file)
+                with zipfile.ZipFile(tmp_file, "r") as zip_ref:
+                    zip_ref.extractall(tmp_path)
+                os.remove(tmp_file)
 
             if is_update:
-                with open(generation_marker, "w") as f:
+                with open(os.path.join(tmp_path, ".generation"), "w") as f:
                     f.write(str(blob.generation))
 
+            shutil.rmtree(target_path, ignore_errors=True)
+            os.rename(tmp_path, target_path)
+            self._prune(download_path)
             return target_path
         except Exception as e:
             self._logger.error(f"[GCP Error] Full download failed: {e}")
             return None
+
+    def _prune(self, download_path):
+        cutoff = (datetime.today() - timedelta(days=self.KEEP_PAST_DAYS)).strftime("%Y%m%d")
+        for entry in os.listdir(download_path):
+            folder = entry.removesuffix(".partial")
+            if folder.isdigit() and len(folder) == 8 and folder < cutoff:
+                shutil.rmtree(os.path.join(download_path, entry), ignore_errors=True)
+                self._logger.info(f"[GCP] Removed old timetable {entry}")
 
     def get_timetable(self, date: datetime, update=False) -> Path:
         if date.date() != datetime.today().date():

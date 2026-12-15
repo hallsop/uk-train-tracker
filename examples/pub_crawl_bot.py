@@ -70,6 +70,10 @@ UNIT_CLASS_NOTES = {
         "a Class 800 - exciting, it's a big train! But the seats are "
         "uncomfortable and it's made by evil Hitachi"
     ),
+    "802": (
+        "a Class 802 - exciting, it's a big train! But the seats are "
+        "uncomfortable and it's made by evil Hitachi"
+    ),
 }
 UNKNOWN_CLASS_NOTE = (
     "a Class {cls} - never seen on this line before! This is EXTREMELY "

@@ -48,8 +48,9 @@ services:
       - LDBSVWS_QUERY_SERVICE_API_KEY=${LDBSVWS_QUERY_SERVICE_API_KEY}
     volumes:
       - ./service_account.json:/app/service_account.json:ro
-      # Persisted allocation/consist data (see --formation_db).
-      - pub-crawl-formations:/app/data/formations
+      # Persisted timetable cache and allocation/consist data (see
+      # --formation_db), so restarts/rebuilds don't redownload or lose them.
+      - pub-crawl-data:/app/data
     depends_on:
       - kafka-relay
     restart: unless-stopped
@@ -75,9 +76,12 @@ services:
       - GCP_SERVICE_ACCOUNT_FILE=${GCP_SERVICE_ACCOUNT_FILE}
     volumes:
       - ./service_account.json:/app/service_account.json:ro
+      # Persisted timetable cache.
+      - unit-tracker-data:/app/data
     depends_on:
       - kafka-relay
     restart: unless-stopped
 
 volumes:
-  pub-crawl-formations:
+  pub-crawl-data:
+  unit-tracker-data:
