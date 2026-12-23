@@ -5,6 +5,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Lock
 from google.cloud import storage
 
 
@@ -16,6 +17,8 @@ class CifTimetable:
     def __init__(self):
         self._logger = logging.getLogger(self.__class__.__name__)
         self._last_gcp_check = {"full": 0, "update": 0}
+        self._station_lock = Lock()
+        self._station_cache = None
 
     def get_target_date_from_blob(self, blob, is_update=False):
         upload_date = blob.updated
@@ -239,21 +242,32 @@ class CifTimetable:
         if not cif_files:
             return None
 
-        cif_file = cif_files[0]
+        tpl_to_crs, crs_to_tpl = self._station_index(cif_files[0])
+        if target_crs is not None:
+            return crs_to_tpl.get(target_crs)
+        return tpl_to_crs.get(target_tpl)
 
-        with open(cif_file, "r") as f:
-            for line in f:
-                # MSN data records start with 'A'
-                if line.startswith("A"):
-                    # Slice indices based on the MSN fixed-width standard
-                    tiploc = line[36:43].strip()
-                    crs = line[43:46].strip()
-                    if crs == target_crs:
-                        return tiploc
-                    if tiploc == target_tpl:
-                        return crs
-
-        return None
+    def _station_index(self, cif_file: Path):
+        """Loads the MSN file into TIPLOC<->CRS lookups once per file, rather
+        than re-reading it for every lookup (called for every Darwin
+        location, so a scan per call was a major CPU cost)."""
+        with self._station_lock:
+            if self._station_cache is not None and self._station_cache[0] == cif_file:
+                return self._station_cache[1]
+            tpl_to_crs, crs_to_tpl = {}, {}
+            with open(cif_file, "r") as f:
+                for line in f:
+                    # MSN data records start with 'A'
+                    if line.startswith("A"):
+                        # Slice indices based on the MSN fixed-width standard
+                        tiploc = line[36:43].strip()
+                        crs = line[43:46].strip()
+                        # Keep the first match, as the old linear scan did.
+                        tpl_to_crs.setdefault(tiploc, crs)
+                        crs_to_tpl.setdefault(crs, tiploc)
+            self._station_cache = (cif_file, (tpl_to_crs, crs_to_tpl))
+            self._logger.info(f"Loaded {len(tpl_to_crs)} stations from {cif_file}")
+            return tpl_to_crs, crs_to_tpl
 
 
 CIF_TIMETABLE = CifTimetable()

@@ -17,6 +17,7 @@ from uk_train_tracker.service_info import Service, Station
 from uk_train_tracker.unit_info import UnitGroup, Unit
 from uk_train_tracker.constants import ALLOC_CONSIST_KAFKA
 from uk_train_tracker.feed_source import FeedSource
+from uk_train_tracker.processing_stats import ProcessingStats
 from uk_train_tracker.darwin_types import ensure_list
 from uk_train_tracker.allocation_consist_types import (
     ScheduleFormation,
@@ -64,6 +65,7 @@ class AllocationConsistTracker:
         self._latencies = deque(maxlen=100)
         self._last_log_time = time.time()
         self._log_interval = 10
+        self._stats = ProcessingStats(self._logger, "Alloc", self._process_queue)
 
         self._unit_detected_callback = unit_detected_callback
 
@@ -147,6 +149,8 @@ class AllocationConsistTracker:
         while self._running:
             try:
                 xml_str = self._process_queue.get(timeout=1.0)
+                started = time.perf_counter()
+                callback_secs = 0.0
                 try:
                     data_dict = xmltodict.parse(
                         xml_str, process_namespaces=True, namespaces=namespaces
@@ -228,6 +232,7 @@ class AllocationConsistTracker:
                             if unit:
                                 detected_units[unit_id] = unit
 
+                    callback_started = time.perf_counter()
                     if detected_units:
                         formation.get_service()
                         for unit in detected_units.values():
@@ -236,13 +241,19 @@ class AllocationConsistTracker:
 
                     if self._formation_callback is not None:
                         self._formation_callback(formation)
+                    callback_secs = time.perf_counter() - callback_started
 
                 except Exception as e:
                     self._logger.exception(e)
                 finally:
+                    total = time.perf_counter() - started
+                    self._stats.record(
+                        total, parse=total - callback_secs, callbacks=callback_secs
+                    )
                     self._process_queue.task_done()
             except Empty:
-                continue
+                pass
+            self._stats.maybe_log()
 
     def _report_stats(self):
         now = time.time()

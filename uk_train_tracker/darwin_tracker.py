@@ -14,8 +14,8 @@ from confluent_kafka import Consumer
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.constants import DARWIN_KAFKA
 from uk_train_tracker.feed_source import FeedSource
+from uk_train_tracker.processing_stats import ProcessingStats
 from uk_train_tracker.darwin_types import (
-    Schedules,
     Schedule,
     TrainStatus,
     PassengerLocationType,
@@ -55,6 +55,7 @@ class DarwinTracker:
         self._process_errors = {}
         self._last_log_time = time.time()
         self._log_interval = 10
+        self._stats = ProcessingStats(self._logger, "Darwin", self._process_queue)
 
         self._time_change_callback = time_change_callback
         self._cancel_callback = cancel_callback
@@ -164,20 +165,24 @@ class DarwinTracker:
             try:
                 # Use a timeout so the thread periodically checks self._running
                 uR = self._process_queue.get(timeout=1.0)
+                started = time.perf_counter()
 
                 try:
-                    if "schedule" in uR:
-                        scheds = Schedules(uR["schedule"])
-                        for sched in scheds:
-                            with self._services.lock:
-                                target_services = self._services.get_services_by_rid(
-                                    sched.rid
+                    for raw_sched in ensure_list(uR.get("schedule")):
+                        with self._services.lock:
+                            target_services = self._services.get_services_by_rid(
+                                raw_sched.get("rid")
+                            )
+                            # Only parse schedules for services we track:
+                            # parsing looks up every location's station.
+                            if not target_services:
+                                continue
+                            sched = Schedule.from_dict(raw_sched)
+                            for target_service in target_services:
+                                target_service.last_darwin_update = time.time()
+                                self._update_service_with_schedule(
+                                    target_service, sched
                                 )
-                                for target_service in target_services:
-                                    target_service.last_darwin_update = time.time()
-                                    self._update_service_with_schedule(
-                                        target_service, sched
-                                    )
                     # TODO: Handle alerts (trainAlert)
 
                     # One message can carry a single TS or a list of them.
@@ -196,10 +201,12 @@ class DarwinTracker:
                 except Exception as e:
                     self._log_process_error(e, uR)
                 finally:
+                    self._stats.record(time.perf_counter() - started)
                     self._process_queue.task_done()
 
             except Empty:
-                continue  # Just a timeout, loop again and check self._running
+                pass  # Just a timeout, loop again and check self._running
+            self._stats.maybe_log()
 
     def _report_stats(self):
         now = time.time()

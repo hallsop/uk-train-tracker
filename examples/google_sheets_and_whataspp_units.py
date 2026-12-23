@@ -1,5 +1,6 @@
 import argparse
 import time
+from datetime import datetime, timedelta
 import logging
 import os
 from threading import Thread
@@ -92,7 +93,6 @@ class UnitCoordinator:
 
         # 1. Initialize empty group
         self.units = UnitGroup([])
-        self.services = ServiceGroup([])
 
         # 2. Setup WhatsApp
         # Uses the shared Green API instance/token (one WhatsApp sending
@@ -113,33 +113,46 @@ class UnitCoordinator:
             units=self.units, unit_detected_callback=self._send_unit_alert, feed=feed
         )
 
-        self.last_seen_uid = {}
+        # (unit ID, service UID, service date) already alerted on. Allocation
+        # messages carry no RID, so services are identified by UID + date.
+        self._alerted = set()
+
+    @staticmethod
+    def _station_name(station: Station) -> str:
+        try:
+            name = station.name
+        except Exception:
+            name = None
+        return name or station.crs or station.tiploc
 
     def _send_unit_alert(self, unit: Unit, formation: ScheduleFormation):
-        if not formation.service:
+        service = formation.service
+        if not service:
             return
 
-        consist_ids = [u.unit_id for u in formation.units]
+        key = (unit.unit_id, formation.uid, formation.dt.date())
+        if key in self._alerted:
+            return
+        cutoff = datetime.now().date() - timedelta(days=1)
+        self._alerted = {k for k in self._alerted if k[2] >= cutoff}
+        self._alerted.add(key)
+
+        # The same unit is listed once per journey section; count it once.
+        consist_ids = list(dict.fromkeys(u.unit_id for u in formation.units))
+        others = [unit_id for unit_id in consist_ids if unit_id != unit.unit_id]
 
         msg = f"🚆 *Unit Alert: {unit.unit_id}*\n"
-        msg += f"Service UID: `{unit.current_uid}`\n"
-
-        existing = self.services.get_services_by_rid(formation.service.rid)
-        if not existing:
-            self.services.add_service(formation.service)
-
-            try:
-                msg += f"Service Details: {formation.service.time} from {formation.service.start.name} to {formation.service.dest.name}\n"
-            except Exception:
-                msg += f"Service Details: {formation.service.time} from {formation.service.start.tiploc} to {formation.service.dest.tiploc}\n"
-            msg += f"Tracking Link: {formation.service.get_rtt_link(detailed=True)}\n"
-
-            if len(consist_ids) > 1:
-                others = [unit_id for unit_id in consist_ids if unit_id != unit.unit_id]
-                msg += f"Formation: Multiple (*{', '.join(others)}*)"
-            else:
-                msg += "Formation: *Single Unit*"
-            self.messenger.send_message(msg)
+        msg += f"Service UID: `{formation.uid}`\n"
+        msg += (
+            f"Service Details: {service.time} from {self._station_name(service.start)}"
+            f" to {self._station_name(service.dest)}\n"
+        )
+        msg += f"Tracking Link: {service.get_rtt_link(detailed=True)}\n"
+        if others:
+            msg += f"Formation: Multiple (*{', '.join(others)}*)"
+        else:
+            msg += "Formation: *Single Unit*"
+        self.messenger.send_message(msg)
 
     def run(self):
         self._logger.info("Unit Tracker Active. Monitoring Google Sheet & Kafka.")

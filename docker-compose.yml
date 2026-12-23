@@ -56,7 +56,8 @@ services:
     restart: unless-stopped
 
   # Unit tracker: physical unit allocation + a *different* WhatsApp number.
-  # Also has no Kafka credentials, and does not need Gemini/LDBSVWS creds.
+  # Also has no Kafka credentials or Gemini key; only needs the LDBSVWS
+  # station-info key, for station names in alerts.
   unit-tracker:
     build: .
     command:
@@ -74,6 +75,7 @@ services:
       - GCP_TIMETABLE_BLOB_NAME=${GCP_TIMETABLE_BLOB_NAME}
       - GCP_TIMETABLE_UPDATE_BLOB_NAME=${GCP_TIMETABLE_UPDATE_BLOB_NAME}
       - GCP_SERVICE_ACCOUNT_FILE=${GCP_SERVICE_ACCOUNT_FILE}
+      - LDBSVWS_STATION_INFO_API_KEY=${LDBSVWS_STATION_INFO_API_KEY}
     volumes:
       - ./service_account.json:/app/service_account.json:ro
       # Persisted timetable cache.
