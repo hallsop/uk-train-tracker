@@ -10,6 +10,10 @@ from threading import Lock
 from google.cloud import storage
 
 
+# Local copy of the manually uploaded weekly fallback timetable.
+WEEKLY_PATH = "data/timetable_weekly"
+
+
 class CifTimetable:
     CHECK_INTERVAL = 60  # Seconds
     # Timetable folders for dates older than this many days are deleted.
@@ -17,7 +21,7 @@ class CifTimetable:
 
     def __init__(self):
         self._logger = logging.getLogger(self.__class__.__name__)
-        self._last_gcp_check = {"full": 0, "update": 0}
+        self._last_gcp_check = {"full": 0, "update": 0, "weekly": 0}
         self._station_lock = Lock()
         self._station_cache = None
         # Dates we've already reported a missing full timetable for.
@@ -63,14 +67,8 @@ class CifTimetable:
     def download_file(
         self, source_blob_name, download_path, extract=True, is_update=False
     ):
-        bucket_name = os.environ.get("GCP_BUCKET_NAME")
-        service_account_path = os.environ.get("GCP_SERVICE_ACCOUNT_FILE")
         try:
-            storage_client = storage.Client.from_service_account_json(
-                service_account_path
-            )
-            bucket = storage_client.bucket(bucket_name)
-            blob = bucket.blob(source_blob_name)
+            blob = self._bucket().blob(source_blob_name)
             blob.reload()
 
             folder_date = self.get_target_date_from_blob(blob, is_update=is_update)
@@ -98,31 +96,71 @@ class CifTimetable:
                     f"[GCP] New Timetable detected. Downloading for {folder_date}..."
                 )
 
-            # Download into a temporary folder and only move it into place
-            # once complete, so an interrupted download (e.g. a restart)
-            # never leaves a partial folder that looks like a cached copy.
-            tmp_path = target_path + ".partial"
-            shutil.rmtree(tmp_path, ignore_errors=True)
-            os.makedirs(tmp_path)
-            tmp_file = os.path.join(tmp_path, os.path.basename(source_blob_name))
-            blob.download_to_filename(tmp_file)
-
-            if extract:
-                with zipfile.ZipFile(tmp_file, "r") as zip_ref:
-                    zip_ref.extractall(tmp_path)
-                os.remove(tmp_file)
-
-            if is_update:
-                with open(os.path.join(tmp_path, ".generation"), "w") as f:
-                    f.write(str(blob.generation))
-
-            shutil.rmtree(target_path, ignore_errors=True)
-            os.rename(tmp_path, target_path)
+            self._download_blob(blob, target_path, extract=extract)
             self._prune(download_path)
             return target_path
         except Exception as e:
             self._logger.error(f"[GCP Error] Full download failed: {e}")
             return None
+
+    @staticmethod
+    def _bucket():
+        storage_client = storage.Client.from_service_account_json(
+            os.environ.get("GCP_SERVICE_ACCOUNT_FILE")
+        )
+        return storage_client.bucket(os.environ.get("GCP_BUCKET_NAME"))
+
+    @staticmethod
+    def _download_blob(blob, target_path, extract=True):
+        """Downloads (and extracts) ``blob`` into ``target_path``, recording
+        its generation. Goes via a temporary folder that's only moved into
+        place once complete, so an interrupted download (e.g. a restart)
+        never leaves a partial folder that looks like a cached copy."""
+        tmp_path = target_path + ".partial"
+        shutil.rmtree(tmp_path, ignore_errors=True)
+        os.makedirs(tmp_path)
+        tmp_file = os.path.join(tmp_path, os.path.basename(blob.name))
+        blob.download_to_filename(tmp_file)
+
+        if extract:
+            with zipfile.ZipFile(tmp_file, "r") as zip_ref:
+                zip_ref.extractall(tmp_path)
+            os.remove(tmp_file)
+
+        with open(os.path.join(tmp_path, ".generation"), "w") as f:
+            f.write(str(blob.generation))
+
+        shutil.rmtree(target_path, ignore_errors=True)
+        os.rename(tmp_path, target_path)
+
+    def _sync_weekly(self) -> Optional[Path]:
+        """Fetches the weekly full timetable (a manually uploaded fallback at
+        ``weekly/<daily blob name>``) if it has changed, throttled to once
+        per CHECK_INTERVAL. Returns the local copy, if there is one."""
+        target_path = WEEKLY_PATH
+        generation_marker = os.path.join(target_path, ".generation")
+        now = time.time()
+        if now - self._last_gcp_check["weekly"] >= self.CHECK_INTERVAL:
+            self._last_gcp_check["weekly"] = now
+            blob_name = "weekly/" + os.path.basename(
+                os.environ.get("GCP_TIMETABLE_BLOB_NAME") or "timetable_full.zip"
+            )
+            try:
+                blob = self._bucket().get_blob(blob_name)
+                if blob is not None:
+                    current = None
+                    if os.path.exists(generation_marker):
+                        with open(generation_marker) as f:
+                            current = f.read().strip()
+                    if current != str(blob.generation):
+                        self._logger.info(
+                            f"[GCP] Downloading weekly timetable {blob_name} "
+                            f"(uploaded {blob.updated:%Y-%m-%d %H:%M})..."
+                        )
+                        self._download_blob(blob, target_path)
+            except Exception as e:
+                self._logger.error(f"[GCP Error] Weekly download failed: {e}")
+        return Path(target_path) if os.path.isdir(target_path) else None
 
     def _prune(self, download_path):
         cutoff = (datetime.today() - timedelta(days=self.KEEP_PAST_DAYS)).strftime("%Y%m%d")
@@ -159,27 +197,35 @@ class CifTimetable:
         return Path(cif_path)
 
     def _fallback_timetable(self, date: datetime) -> Optional[Path]:
-        """If the full timetable for ``date`` hasn't arrived (e.g. the RDM
-        file transfer to GCP has stopped), use the newest one we have:
-        schedule matching doesn't check dates, and RID lookup confirms a
-        service actually runs. Reported once per date."""
-        download_path = "data/timetable_full"
+        """If today's daily full timetable hasn't arrived (e.g. the RDM file
+        transfer to GCP has stopped), use the weekly one, else the newest
+        daily one we have: schedule matching doesn't check dates, and RID
+        lookup confirms a service actually runs. Reported once per date."""
         wanted = date.strftime("%Y%m%d")
-        available = sorted(
-            entry
-            for entry in (os.listdir(download_path) if os.path.isdir(download_path) else [])
-            if entry.isdigit() and len(entry) == 8
-        )
-        fallback = available[-1] if available else None
+        fallback = self._sync_weekly()
+        if fallback is not None:
+            description = "the weekly timetable"
+        else:
+            download_path = "data/timetable_full"
+            available = sorted(
+                entry
+                for entry in (
+                    os.listdir(download_path) if os.path.isdir(download_path) else []
+                )
+                if entry.isdigit() and len(entry) == 8
+            )
+            fallback = Path(download_path, available[-1]) if available else None
+            description = (
+                f"the daily timetable for {available[-1]}" if available else None
+            )
         if wanted not in self._missing_reported:
             self._missing_reported.add(wanted)
             self._logger.error(
-                f"[GCP] No full timetable for {wanted}; newest available is "
-                f"{fallback or 'none'}. Check the Rail Data Marketplace file "
-                f"transfer to the GCP bucket."
-                + (f" Using {fallback} meanwhile." if fallback else "")
+                f"[GCP] No daily full timetable for {wanted}. Check the Rail Data "
+                f"Marketplace file transfer to the GCP bucket. "
+                + (f"Using {description} meanwhile." if fallback else "No fallback available.")
             )
-        return Path(download_path, fallback) if fallback else None
+        return fallback
 
     def find_service_uid(
         self, start_station, departure_time, dest_station, date: datetime, update=False

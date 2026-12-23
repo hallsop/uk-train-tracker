@@ -17,7 +17,7 @@ Once you have an account, you need to subscribe to the following data sources:
 - [Timetable - Changes Only - Daily](https://raildata.org.uk/dashboard/dataProduct/P-3d4135a7-e43d-4470-966c-f555abceb0f4/overview)
 
 Once subscribed, you will need to populate the relevant environment variables, which are listed in [.env.example](.env.example).
-For the Darwin timetables, you will need to set up a GCP bucket for these to be transferred into periodically, which can be done in the rail data marketplace (Timetable->Data Files->File Transfers). Azure and AWS are also options, but are not yet implemented in this project.
+For the Darwin timetables, you will need to set up a GCP bucket for these to be transferred into periodically, which can be done in the rail data marketplace (Timetable->Data Files->File Transfers). Azure and AWS are also options, but are not yet implemented in this project. If the daily full timetable for today is missing (e.g. the transfer has stopped), the trackers fall back to `weekly/<GCP_TIMETABLE_BLOB_NAME>` in the same bucket if present (e.g. a manually uploaded copy), then to the newest daily timetable already downloaded, and log an error once a day.
 
 The allocation and consist tracker also requires `ALLOC_CONSIST_KAFKA_GROUP_ID`, `ALLOC_CONSIST_KAFKA_SASL_USERNAME`, and `ALLOC_CONSIST_KAFKA_SASL_PASSWORD`.
 
