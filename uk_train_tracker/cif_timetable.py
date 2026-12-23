@@ -5,6 +5,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 from threading import Lock
 from google.cloud import storage
 
@@ -19,6 +20,11 @@ class CifTimetable:
         self._last_gcp_check = {"full": 0, "update": 0}
         self._station_lock = Lock()
         self._station_cache = None
+        # Dates we've already reported a missing full timetable for.
+        self._missing_reported = set()
+        for download_path in ("data/timetable_full", "data/timetable_update"):
+            if os.path.isdir(download_path):
+                self._prune(download_path)
 
     def get_target_date_from_blob(self, blob, is_update=False):
         upload_date = blob.updated
@@ -144,7 +150,36 @@ class CifTimetable:
             # CHECK_INTERVAL throttle in sync_with_gcp keeps this cheap).
             self.sync_with_gcp(is_update=update)
 
+        # Tomorrow's is normally only uploaded the evening before, so only
+        # fall back when today's is missing.
+        is_today = date.date() == datetime.today().date()
+        if not update and is_today and not os.path.exists(cif_path):
+            return self._fallback_timetable(date)
+
         return Path(cif_path)
+
+    def _fallback_timetable(self, date: datetime) -> Optional[Path]:
+        """If the full timetable for ``date`` hasn't arrived (e.g. the RDM
+        file transfer to GCP has stopped), use the newest one we have:
+        schedule matching doesn't check dates, and RID lookup confirms a
+        service actually runs. Reported once per date."""
+        download_path = "data/timetable_full"
+        wanted = date.strftime("%Y%m%d")
+        available = sorted(
+            entry
+            for entry in (os.listdir(download_path) if os.path.isdir(download_path) else [])
+            if entry.isdigit() and len(entry) == 8
+        )
+        fallback = available[-1] if available else None
+        if wanted not in self._missing_reported:
+            self._missing_reported.add(wanted)
+            self._logger.error(
+                f"[GCP] No full timetable for {wanted}; newest available is "
+                f"{fallback or 'none'}. Check the Rail Data Marketplace file "
+                f"transfer to the GCP bucket."
+                + (f" Using {fallback} meanwhile." if fallback else "")
+            )
+        return Path(download_path, fallback) if fallback else None
 
     def find_service_uid(
         self, start_station, departure_time, dest_station, date: datetime, update=False
