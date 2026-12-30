@@ -234,7 +234,7 @@ class ServiceCoordinator:
                     f"The {service.time} {service.start.crs} -> {service.dest.crs}\n"
                     f"{service.cancel_reason.reason_string}"
                 )
-                self.messenger.send_message(msg)
+                self._send_service_message(msg, service)
                 to_remove.append(service)
                 continue
 
@@ -247,7 +247,7 @@ class ServiceCoordinator:
                 if service.late_reason:
                     msg += f"\nReason: {service.late_reason.reason_string}"
 
-                self.messenger.send_message(msg)
+                self._send_service_message(msg, service)
                 service.delay_notif_mins_pending = None
 
             est_dep = service.estimated_dt
@@ -325,6 +325,7 @@ class ServiceCoordinator:
             "🆔 UID": service.uid or "-",
             "🔗 RID": tick(service.rid),
             "📡 Darwin data": tick(service.last_darwin_update is not None),
+            "🧭 Outbound": tick(service.outbound),
             "🔔 Alerts": (
                 f"15m{tick(service.notified_15)} 5m{tick(service.notified_5)} "
                 f"next{tick(service.notified_next)}"
@@ -425,6 +426,9 @@ class ServiceCoordinator:
         if lines:
             self.debug_messenger.send_message("🛠️ *State changed*\n" + "\n".join(lines))
 
+    def _send_service_message(self, msg: str, service: TrackedService):
+        self.messenger.send_message(msg)
+
     def _send_departure_alert(self, service: TrackedService, mins: int):
         status = "will depart" if service.estimated_dep else "is scheduled to depart"
         msg = f"The {service.time} {service.start.name} to {service.dest.name} {status} in *{mins}* mins"
@@ -442,7 +446,7 @@ class ServiceCoordinator:
                 if info:
                     msg += f"\n{info}"
 
-        self.messenger.send_message(msg)
+        self._send_service_message(msg, service)
 
     def _handle_next_train(self):
         self.send_next_train_trigger = False
@@ -466,7 +470,7 @@ class ServiceCoordinator:
                 f"{next_s.start.crs}→{next_s.dest.crs}), {time_str} away"
             )
             msg = f"Your next service is the {next_s.time} to {next_s.dest.name}. You have {time_str} until then."
-            self.messenger.send_message(msg)
+            self._send_service_message(msg, next_s)
         else:
             self._logger.info(
                 f"Next-train message skipped: {next_s.get_id()} was due at "

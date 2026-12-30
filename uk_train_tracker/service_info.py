@@ -28,9 +28,11 @@ class Service:
         uid: Optional[UID] = None,
         rid: Optional[RID] = None,
         platform: Optional[str] = None,
+        outbound: bool = False,
     ):
         self.start = start
         self.dest = dest
+        self.outbound = outbound
         self._date = date
         self.time = time
         self.service_id = service_id
@@ -85,7 +87,21 @@ class Service:
             uid=uid,
             rid=rid,
             platform=platform,
+            outbound=cls._parse_outbound(data.get("OUTBOUND")),
         )
+
+    @staticmethod
+    def _parse_outbound(value) -> bool:
+        if value is True or (isinstance(value, str) and value.strip().upper() == "TRUE"):
+            return True
+        if value is None or value is False or (
+            isinstance(value, str) and value.strip().upper() in ("", "FALSE")
+        ):
+            return False
+        raise ValueError(f"Invalid OUTBOUND checkbox value: {value!r}")
+
+    def update_from_sheet(self, data: Dict):
+        self.outbound = self._parse_outbound(data.get("OUTBOUND"))
 
     def is_today(self):
         return datetime.now().strftime("%d/%m/%Y") == self.date

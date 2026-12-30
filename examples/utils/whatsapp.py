@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Callable
+from typing import Any, Callable, Dict, Optional
 from threading import Thread
 from queue import Queue
 from whatsapp_api_client_python import API as WhatsAppAPI
@@ -22,7 +22,7 @@ class WhatsappMessenger:
         instance_id: str,
         api_token: str,
         target_number: str,
-        pre_message_processor: Callable[[str], str] = lambda x: x,
+        pre_message_processor: Callable[..., str] = lambda x: x,
     ):
         self._logger = logging.getLogger(self.__class__.__name__)
         self.greenAPI = WhatsAppAPI.GreenAPI(instance_id, api_token)
@@ -37,13 +37,14 @@ class WhatsappMessenger:
     def do_update(self):
         """Background thread to handle WhatsApp API calls without blocking the main loop."""
         while self._running:
-            msg = self._message_queue.get()
-            if msg is None:
+            queued = self._message_queue.get()
+            if queued is None:
                 self._message_queue.task_done()
                 break
+            msg, processor_kwargs = queued
             self._logger.info(f"Received message: {msg}")
             try:
-                processed = self.pre_message_processor(msg)
+                processed = self.pre_message_processor(msg, **processor_kwargs)
             except Exception as e:
                 self._logger.warning(
                     f"Message pre-processing failed ({e}); sending original text"
@@ -87,9 +88,9 @@ class WhatsappMessenger:
             )
             time.sleep(delay)
 
-    def send_message(self, msg):
+    def send_message(self, msg, *, processor_kwargs: Optional[Dict[str, Any]] = None):
         """Helper to queue messages for the background worker."""
-        self._message_queue.put(msg)
+        self._message_queue.put((msg, dict(processor_kwargs or {})))
 
     def teardown(self):
         self._running = False

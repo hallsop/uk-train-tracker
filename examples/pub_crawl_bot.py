@@ -53,6 +53,13 @@ OPENING_WORDS_TO_COMPARE = 2
 # allocation info), so Gemini can't mangle them.
 FOOTER_LINE = re.compile(r"^(Track:|Unit\s|https?://)")
 
+OUTBOUND_DRINK_WORDS = re.compile(
+    r"\b(?:drink(?:s|ing)?|pints?|ales?|beers?|ciders?|lagers?|stouts?|"
+    r"booze|boozy|alcohol|cocktails?|tankards?|rounds?|barman|barmaid|"
+    r"bartender|bar|last orders|tipple|toast|cheers)\b",
+    re.IGNORECASE,
+)
+
 # Gemini may only suggest another drink if the next departure is at least
 # this many minutes away. Decided in code, as the model ignored the rule.
 MIN_MINS_FOR_ANOTHER_DRINK = 20
@@ -170,6 +177,9 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
     def _debug_extra_state(self):
         return {"🎨 Pub crawl": {"Theme": THEMES[self.seed]}}
 
+    def _send_service_message(self, msg: str, service):
+        self.messenger.send_message(msg, processor_kwargs={"outbound": service.outbound})
+
     @retry(
         # Wait 2^x * 2 seconds between retries, maxing at 60 seconds
         wait=wait_exponential(multiplier=2, min=2, max=60),
@@ -178,7 +188,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         # Only retry if it's a 429 (ResourceExhausted)
         retry=retry_if_exception_type(exceptions.ResourceExhausted),
     )
-    def alter_text_pub_train_style(self, user_text: str):
+    def alter_text_pub_train_style(self, user_text: str, *, outbound: bool = False):
         # Gemini only writes the themed line; the train details and footer
         # (tracking link, allocation) are assembled here so they can't be
         # mangled. Each request is stateless with a randomly picked style: a
@@ -187,14 +197,22 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         original = self._assemble(details, None, footer)
         style = random.choice(STYLES)
         mins = self._mins_to_next_departure()
-        drinks_rule = self._drinks_rule(mins)
+        drinks_rule = (
+            "This is the outbound journey to the first pub. Do not mention "
+            "drinks, alcohol or having time to drink."
+            if outbound else self._drinks_rule(mins)
+        )
         unit_rule = self._unit_rule(user_text)
         recent = "\n".join(f"- {m}" for m in self.recent_lines) or "- (none yet)"
+        context = (
+            "Use the excitement of heading to the first pub"
+            if outbound
+            else "Blend in British pub culture (pints, ales, rounds, last orders)"
+        )
         sys_instr = (
             "You add one themed line to train updates for friends on a UK pub "
             f"crawl, in the voice of this train theme: '{THEMES[self.seed]}'. "
-            "Blend in British pub culture (pints, ales, rounds, last orders) and "
-            "a few fitting emojis. The update itself is sent separately, above "
+            f"{context} and a few fitting emojis. The update itself is sent separately, above "
             "your line.\n"
             f"STYLE FOR THIS LINE: {style}. Follow this style clearly.\n"
             "RULES:\n"
@@ -228,6 +246,12 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             if not text:
                 self._logger.warning(f"Gemini returned no text for: {details!r}")
                 continue
+            if outbound and OUTBOUND_DRINK_WORDS.search(text):
+                self._logger.warning(
+                    f"Gemini mentioned drinks for an outbound journey "
+                    f"(attempt {attempt}/{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+                )
+                continue
             invented = self._invented_classes(text, allowed_classes)
             if invented:
                 self._logger.warning(
@@ -255,8 +279,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             return original  # no usable themed line; send the plain update
         self._logger.info(
             f"Gemini line (theme={THEMES[self.seed]!r}, style={style!r}, "
-            f"next departure in {mins} min, drinks allowed="
-            f"{mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK}, "
+            f"next departure in {mins} min, outbound={outbound}, drinks allowed="
+            f"{not outbound and mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK}, "
             f"unit classes={allowed_classes or None}): {line}"
         )
         new_numbers = [

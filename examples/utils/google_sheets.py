@@ -45,6 +45,7 @@ class GoogleSheet:
                     if row_id in existing_map:
                         service = existing_map[row_id]
                         still_present[row_id] = True
+                        service.update_from_sheet(item)
 
                         if (not service.uid or not service.rid) and service.is_today():
                             self._logger.debug(
@@ -105,12 +106,19 @@ class GoogleSheet:
             self._logger.error("Error pushing: Sheet appears to be empty.")
             return
 
-        # Build map of current sheet positions
+        headers = {name: index for index, name in enumerate(raw_values[0])}
+        required = ("START", "DEST", "DATE", "TIME", "UID", "RID", "PLATFORM")
+        missing = [name for name in required if name not in headers]
+        if missing:
+            raise ValueError(f"Sheet is missing required columns: {', '.join(missing)}")
+
         live_row_map = {}
         for idx, row in enumerate(raw_values[1:], start=2):
-            if len(row) >= 4:
-                row_key = f"{row[0]}_{row[1]}_{row[2]}_{row[3]}"
-                live_row_map[row_key] = idx
+            values = [
+                row[headers[name]] if headers[name] < len(row) else ""
+                for name in ("START", "DEST", "DATE", "TIME")
+            ]
+            live_row_map["_".join(values)] = idx
 
         updates = []
         with self._services.lock:
@@ -118,41 +126,29 @@ class GoogleSheet:
                 s_id = service.get_id()
                 if s_id in live_row_map:
                     row_num = live_row_map[s_id]
-                    # Sheet columns: E = 4, F = 5, G = 6 (0-based: 4,5,6)
                     sheet_row = raw_values[row_num - 1]  # row_num is 1-based
-                    sheet_uid = sheet_row[4] if len(sheet_row) > 4 else ""
-                    sheet_rid = sheet_row[5] if len(sheet_row) > 5 else ""
-                    sheet_platform = sheet_row[6] if len(sheet_row) > 6 else ""
-                    local_uid = service.uid or ""
-                    local_rid = service.rid or ""
-                    local_platform = service.platform.number if service.platform else ""
-                    # Only update if the server (sheet) value is different from the local value
-                    if (
-                        str(sheet_uid) != str(local_uid)
-                        or str(sheet_rid) != str(local_rid)
-                        or str(sheet_platform) != str(local_platform)
-                    ):
-                        updates.append(
-                            {
-                                "range": f"E{row_num}:G{row_num}",
-                                "values": [
-                                    [
-                                        local_uid,
-                                        local_rid,
-                                        local_platform,
-                                    ]
-                                ],
-                            }
-                        )
+                    values = {
+                        "UID": service.uid or "",
+                        "RID": service.rid or "",
+                        "PLATFORM": service.platform.number if service.platform else "",
+                    }
+                    for name, value in values.items():
+                        col = headers[name]
+                        sheet_value = sheet_row[col] if col < len(sheet_row) else ""
+                        if str(sheet_value) != str(value):
+                            updates.append(
+                                {
+                                    "range": gspread.utils.rowcol_to_a1(row_num, col + 1),
+                                    "values": [[value]],
+                                }
+                            )
                 else:
                     self._logger.warning(
                         f"Service {s_id} not found in sheet (row may have been deleted/modified)."
                     )
         if updates:
             self._worksheet.batch_update(updates, value_input_option="USER_ENTERED")
-            self._logger.info(
-                f"Sheet updated successfully. Synced {len(updates)} rows."
-            )
+            self._logger.info(f"Sheet updated successfully. Synced {len(updates)} cells.")
         else:
             self._logger.debug("No updates needed or no matching rows found.")
 
