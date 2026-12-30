@@ -25,6 +25,11 @@ DEFAULT_FORMATION_DB = "data/formations/formations.sqlite3"
 # long past its scheduled arrival, with no Darwin data for this long either.
 FINISHED_BUFFER = timedelta(minutes=30)
 
+# Delay (mins) that triggers the first alert, and the further change needed
+# before alerting again.
+DELAY_FIRST_ALERT_MINS = 2
+DELAY_REALERT_MINS = 5
+
 
 class TrackedService(Service):
     def __init__(self, *args, **kwargs):
@@ -188,8 +193,15 @@ class ServiceCoordinator:
             service.last_delay_notif_mins = 0
 
         if service.last_delay_notif_mins is not None:
-            # Notify if delay changes by more than 2 minutes
-            if abs(service.last_delay_notif_mins - delay_mins) >= 2:
+            # A train sitting late at the platform slips a minute or two at a
+            # time, so once a delay has been alerted, only re-alert on a
+            # bigger change.
+            threshold = (
+                DELAY_FIRST_ALERT_MINS
+                if service.last_delay_notif_mins == 0
+                else DELAY_REALERT_MINS
+            )
+            if abs(service.last_delay_notif_mins - delay_mins) >= threshold:
                 service.delay_notif_mins_pending = delay_mins
 
     def arrived_callback(self, _):

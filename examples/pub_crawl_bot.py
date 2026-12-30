@@ -27,6 +27,7 @@ THEMES = [
     "Commuter Chaos",
     "Heritage Steam Lines",
     "Freight Yards",
+    "Great British Railways Patriot Flag Shagger",
 ]
 
 
@@ -42,16 +43,23 @@ STYLES = [
     "a rhetorical question",
 ]
 
-# How many recently sent messages to show Gemini so it avoids repeating them.
-RECENT_MESSAGES_TO_AVOID = 5
+# How many recent themed lines to show Gemini so it avoids repeating them.
+RECENT_LINES_TO_AVOID = 15
+
+# A themed line opening with the same words as a recent one is retried.
+OPENING_WORDS_TO_COMPARE = 2
+
+# Lines passed through untouched below the themed line (tracking link,
+# allocation info), so Gemini can't mangle them.
+FOOTER_LINE = re.compile(r"^(Track:|Unit\s|https?://)")
 
 # Gemini may only suggest another drink if the next departure is at least
 # this many minutes away. Decided in code, as the model ignored the rule.
 MIN_MINS_FOR_ANOTHER_DRINK = 20
 
-# Attempts at a rewrite before falling back to the original text, if Gemini
-# keeps naming a train class that isn't in the input.
-MAX_REWRITE_ATTEMPTS = 2
+# Attempts at a themed line before giving up (invented train class) or
+# accepting it anyway (opening repeats a recent one).
+MAX_REWRITE_ATTEMPTS = 3
 
 UNKNOWN_TRAIN_RULE = (
     "The train type is unknown. Never name a train class, unit number, "
@@ -66,15 +74,14 @@ UNIT_CLASS_NOTES = {
     "158": (
         "a Class 158 - mildly exciting: comfier seats, but an older train"
     ),
-    "800": (
-        "a Class 800 - exciting, it's a big train! But the seats are "
-        "uncomfortable and it's made by evil Hitachi"
-    ),
-    "802": (
-        "a Class 802 - exciting, it's a big train! But the seats are "
-        "uncomfortable and it's made by evil Hitachi"
-    ),
+    "800": "a Class 800 - exciting, it's a big train!",
+    "802": "a Class 802 - exciting, it's a big train!",
 }
+# Added to the 800/802 note only sometimes: in every prompt, every message
+# ended up about "evil Hitachi".
+HITACHI_CLASSES = {"800", "802"}
+HITACHI_JAB = "(You may grumble that its seats are uncomfortable - it's a Hitachi.)"
+HITACHI_JAB_CHANCE = 0.3
 UNKNOWN_CLASS_NOTE = (
     "a Class {cls} - never seen on this line before! This is EXTREMELY "
     "exciting, go wild about it"
@@ -108,7 +115,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self.messenger.pre_message_processor = self.alter_text_pub_train_style
         self.seeds_used = set()
         self.client = Client(api_key=os.environ.get("GEMINI_API_KEY"))
-        self.recent_messages = deque(maxlen=RECENT_MESSAGES_TO_AVOID)
+        self.recent_lines = deque(maxlen=RECENT_LINES_TO_AVOID)
         self.set_seed()
 
     def arrived_callback(self, _):
@@ -125,23 +132,35 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         self._logger.info(f"Using theme {THEMES[self.seed]}")
 
     def _mins_to_next_departure(self) -> Optional[int]:
-        """Minutes until the next (estimated) departure still to come."""
+        """Minutes until the next (estimated) departure still to come.
+
+        A train estimated for the current minute counts (as 0), so delay
+        updates for a train about to leave aren't treated as "no train".
+        """
         now = datetime.now()
+        this_minute = now.replace(second=0, microsecond=0)
         with self.services.lock:
-            upcoming = [s.estimated_dt for s in self.services if s.estimated_dt > now]
+            upcoming = [
+                s.estimated_dt for s in self.services if s.estimated_dt >= this_minute
+            ]
         if not upcoming:
             return None
-        return int((min(upcoming) - now).total_seconds() // 60)
+        return max(0, int((min(upcoming) - now).total_seconds() // 60))
 
     @staticmethod
     def _drinks_rule(mins: Optional[int]) -> str:
         if mins is None:
             return "Don't suggest ordering more drinks."
+        if mins <= 1:
+            return (
+                "The train is due to leave right now. Do NOT suggest another "
+                "drink, or imply there is time to spare."
+            )
         if mins < MIN_MINS_FOR_ANOTHER_DRINK:
             return (
-                f"The next train leaves in about {mins} minutes: do NOT suggest "
-                "buying, ordering or having another drink, pint or round. Tell "
-                "them to drink up and head for the platform instead."
+                f"The next train leaves in about {mins} minutes, so there's no "
+                "time for another drink, pint or round: do NOT suggest one. "
+                "Nudge them towards the train, in your own words."
             )
         return (
             f"The next train is {mins} minutes away, so you may suggest "
@@ -160,86 +179,121 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         retry=retry_if_exception_type(exceptions.ResourceExhausted),
     )
     def alter_text_pub_train_style(self, user_text: str):
-        # Each message is a fresh, stateless request with a randomly picked
-        # style. A persistent chat fed the model its own earlier replies,
-        # which it then copied, so every message came out the same.
+        # Gemini only writes the themed line; the train details and footer
+        # (tracking link, allocation) are assembled here so they can't be
+        # mangled. Each request is stateless with a randomly picked style: a
+        # persistent chat fed the model its own replies, which it copied.
+        details, footer = self._split_footer(user_text)
+        original = self._assemble(details, None, footer)
         style = random.choice(STYLES)
         mins = self._mins_to_next_departure()
         drinks_rule = self._drinks_rule(mins)
         unit_rule = self._unit_rule(user_text)
-        recent = "\n".join(f"- {m}" for m in self.recent_messages) or "- (none yet)"
+        recent = "\n".join(f"- {m}" for m in self.recent_lines) or "- (none yet)"
         sys_instr = (
-            f"You rewrite train updates for friends on a UK pub crawl, in the voice of "
-            f"this train theme: '{THEMES[self.seed]}'. Blend in British pub culture "
-            "(pints, ales, rounds, last orders) and a few fitting emojis.\n"
-            f"STYLE FOR THIS MESSAGE: {style}.\n"
+            "You add one themed line to train updates for friends on a UK pub "
+            f"crawl, in the voice of this train theme: '{THEMES[self.seed]}'. "
+            "Blend in British pub culture (pints, ales, rounds, last orders) and "
+            "a few fitting emojis. The update itself is sent separately, above "
+            "your line.\n"
+            f"STYLE FOR THIS LINE: {style}. Follow this style clearly.\n"
             "RULES:\n"
-            "- Begin with the input message's own first words, then the train details "
-            "(lightly reworded at most), then add your themed line. No greeting or "
-            "call to attention before the train details.\n"
-            "- At most 2-3 short lines.\n"
-            "- Keep every time, platform, delay length and countdown from the input "
-            "exactly. Never add, remove or change any number (except a train class "
-            "number from the TRAIN rule). Only mention a "
-            "platform if the input gives one, and use exactly that number. Never "
-            "invent reasons, buses or other facts.\n"
-            "- Copy any URL from the input exactly, unformatted. Never add URLs.\n"
+            "- Reply with ONLY your themed line (one or two short sentences). "
+            "Don't repeat the train details, and no URLs.\n"
+            "- Don't state times, platforms, delays or countdowns (they're in "
+            "the update already). Never invent reasons, buses or other facts.\n"
             "- This is WhatsApp, not Markdown: bold with ONE asterisk each side, "
-            "like *16:00*. Never use **double asterisks**. Bold only the time, "
-            "origin and destination.\n"
+            "never **double asterisks**.\n"
             f"- DRINKS: {drinks_rule}\n"
             + f"- TRAIN: {unit_rule or UNKNOWN_TRAIN_RULE}\n"
-            + "- Use fresh wording: don't reuse the openings, phrases or emoji "
-            "combinations from these recently sent messages:\n"
+            + "- Be original. Your line must not start with the same words as "
+            "any of these recent lines, and avoid reusing their phrases, "
+            "insults, metaphors or emoji combinations:\n"
             f"{recent}"
         )
         allowed_classes = self._unit_classes(user_text)
+        recent_openings = {self._opening(m) for m in self.recent_lines}
+        line = None
         for attempt in range(1, MAX_REWRITE_ATTEMPTS + 1):
             response = self.client.models.generate_content(
                 model="gemini-3.5-flash-lite",
-                contents=user_text,
+                contents=f"Train update:\n{details}",
                 config=types.GenerateContentConfig(
                     system_instruction=sys_instr,
                     temperature=1.2,
-                    max_output_tokens=500,
+                    max_output_tokens=300,
                 ),
             )
-            text = (response.text or "").strip()
+            text = self._clean_line(response.text or "")
             if not text:
-                self._logger.warning(f"Gemini returned no text for: {user_text!r}")
-                return None  # messenger falls back to the original text
+                self._logger.warning(f"Gemini returned no text for: {details!r}")
+                continue
             invented = self._invented_classes(text, allowed_classes)
-            if not invented:
-                break
-            self._logger.warning(
-                f"Gemini invented train class(es) {invented} (attempt {attempt}/"
-                f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+            if invented:
+                self._logger.warning(
+                    f"Gemini invented train class(es) {invented} (attempt {attempt}/"
+                    f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+                )
+                continue
+            echoed = set(re.findall(r"\d{1,2}:\d{2}", details)) & set(
+                re.findall(r"\d{1,2}:\d{2}", text)
             )
-        else:
-            return None  # messenger falls back to the original text
-        # WhatsApp bolds with single asterisks; Markdown-style **x** shows the
-        # asterisks literally.
-        text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text, flags=re.S)
-        # Gemini sometimes drops the tracking link; put back any it lost.
-        for url in re.findall(r"https?://\S+", user_text):
-            if url not in text:
-                text += f"\n{url}"
+            if echoed:
+                self._logger.warning(
+                    f"Gemini repeated the train details (attempt {attempt}/"
+                    f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+                )
+                continue
+            line = text
+            if self._opening(text) not in recent_openings:
+                break
+            self._logger.info(
+                f"Gemini line repeats a recent opening (attempt {attempt}/"
+                f"{MAX_REWRITE_ATTEMPTS}): {text!r}"
+            )
+        if line is None:
+            return original  # no usable themed line; send the plain update
         self._logger.info(
-            f"Gemini rewrite (theme={THEMES[self.seed]!r}, style={style!r}, "
+            f"Gemini line (theme={THEMES[self.seed]!r}, style={style!r}, "
             f"next departure in {mins} min, drinks allowed="
             f"{mins is not None and mins >= MIN_MINS_FOR_ANOTHER_DRINK}, "
-            f"unit classes={self._unit_classes(user_text) or None})\n"
-            f"IN: {user_text}\nOUT: {text}"
+            f"unit classes={allowed_classes or None}): {line}"
         )
         new_numbers = [
-            n for n in self._new_numbers(user_text, text)
-            if n not in self._unit_classes(user_text)
+            n for n in self._new_numbers(user_text, line) if n not in allowed_classes
         ]
         if new_numbers:
             # Logged only (not rejected): it could be harmless, e.g. "2 pints".
-            self._logger.warning(f"Gemini output has numbers not in the input: {new_numbers}")
-        self.recent_messages.append(text)
-        return text
+            self._logger.warning(f"Gemini line has numbers not in the input: {new_numbers}")
+        self.recent_lines.append(line)
+        return self._assemble(details, line, footer)
+
+    @staticmethod
+    def _split_footer(text: str):
+        """Split ``text`` into the update itself and its footer lines."""
+        details, footer = [], []
+        for line in text.splitlines():
+            (footer if FOOTER_LINE.match(line.strip()) else details).append(line)
+        return "\n".join(details).strip(), "\n".join(footer).strip()
+
+    @staticmethod
+    def _assemble(details: str, line: Optional[str], footer: str) -> str:
+        # Bold the times, as WhatsApp does with single asterisks.
+        details = re.sub(r"(?<![*\d])(\d{1,2}:\d{2})(?![*\d])", r"*\1*", details)
+        return "\n".join(part for part in (details, line, footer) if part)
+
+    @staticmethod
+    def _clean_line(text: str) -> str:
+        text = re.sub(r"https?://\S+", "", text)
+        # WhatsApp bolds with single asterisks; Markdown-style **x** shows the
+        # asterisks literally.
+        text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text, flags=re.S)
+        return " ".join(text.split())
+
+    @staticmethod
+    def _opening(text: str) -> tuple:
+        words = re.findall(r"[a-z']+", text.lower())
+        return tuple(words[:OPENING_WORDS_TO_COMPARE])
 
     @staticmethod
     def _invented_classes(text: str, allowed):
@@ -265,6 +319,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         # Most exciting first: unknown classes, then by position in the table.
         classes.sort(key=lambda c: known.index(c) if c in known else len(known), reverse=True)
         notes = [UNIT_CLASS_NOTES.get(c) or UNKNOWN_CLASS_NOTE.format(cls=c) for c in classes]
+        if HITACHI_CLASSES & set(classes) and random.random() < HITACHI_JAB_CHANCE:
+            notes.append(HITACHI_JAB)
         return (
             "This train is " + "; also ".join(notes) + ". Keep the unit number "
             "exactly as given, and match your excitement to this (react mostly "
