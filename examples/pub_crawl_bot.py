@@ -51,7 +51,7 @@ OPENING_WORDS_TO_COMPARE = 2
 
 # Lines passed through untouched below the themed line (tracking link,
 # allocation info), so Gemini can't mangle them.
-FOOTER_LINE = re.compile(r"^(Track:|Allocation:|https?://)")
+FOOTER_LINE = re.compile(r"^(Track:|Allocation:|Calling at:|https?://)")
 
 OUTBOUND_DRINK_WORDS = re.compile(
     r"\b(?:drink(?:s|ing)?|pints?|ales?|beers?|ciders?|lagers?|stouts?|"

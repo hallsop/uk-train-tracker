@@ -31,6 +31,9 @@ class OutboundTests(unittest.TestCase):
         sheet._warned_rows = set()
         sheet._services = ServiceGroup([service])
         sheet._worksheet = Mock()
+        sheet._initial_pull_complete = False
+        sheet._next_service_changes = Queue()
+        sheet._service_class = Service
         return sheet
 
     def make_bot(self, replies):
@@ -213,6 +216,14 @@ class OutboundTests(unittest.TestCase):
         self.assertEqual(
             bot.alter_text_pub_train_style(message, unit_info="Unit 800123"),
             "The *09:00* train\nAll aboard!\nAllocation: 5 coaches | toilet onboard",
+        )
+
+    def test_outbound_calling_points_survive_rewrite(self):
+        bot = self.make_bot(["All aboard!"])
+        message = "The 09:00 train\nCalling at: First 09:06, Second 09:10"
+        self.assertEqual(
+            bot.alter_text_pub_train_style(message, outbound=True),
+            "The *09:00* train\nAll aboard!\nCalling at: First 09:06, Second 09:10",
         )
 
     def test_outbound_falls_back_when_all_lines_mention_drinks(self):

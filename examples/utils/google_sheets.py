@@ -2,6 +2,7 @@ import time
 import logging
 from threading import Thread
 from datetime import datetime
+from queue import Empty, Queue
 
 import gspread
 
@@ -23,6 +24,8 @@ class GoogleSheet:
         self._service_class = service_class
         self._update_interval = 60
         self._warned_rows = set()
+        self._initial_pull_complete = False
+        self._next_service_changes = Queue()
         self._running = True
         self._thread = Thread(target=self.sync_worker)
         self._thread.start()
@@ -34,8 +37,10 @@ class GoogleSheet:
         """
         data = self._worksheet.get_all_records()
         with self._services.lock:
+            previous_next = self._services.get_next_service()
             existing_map = {s.get_id(): s for s in self._services}
             still_present = {s.get_id(): False for s in self._services}
+            added = []
 
             for item in data:
                 row_id = None
@@ -75,7 +80,9 @@ class GoogleSheet:
                         self._logger.debug(
                             f"New service detected: {item.get('TIME')} {item.get('START')}->{item.get('DEST')}"
                         )
-                        self._services.add_service(self._service_class.from_dict(item))
+                        service = self._service_class.from_dict(item)
+                        self._services.add_service(service)
+                        added.append(service)
                 except Exception as e:
                     self._warn_once(
                         row_id, f"Skipping row {row_id} due to error: {e}", exc_info=True
@@ -85,6 +92,24 @@ class GoogleSheet:
                     # service removed
                     service = existing_map[key]
                     self._services.remove_service(service)
+            next_service = self._services.get_next_service()
+            if (
+                self._initial_pull_complete
+                and previous_next is not None
+                and next_service is not None
+                and next_service is not previous_next
+                and any(next_service is service for service in added)
+            ):
+                self._next_service_changes.put(next_service)
+            self._initial_pull_complete = True
+
+    def take_next_service_changes(self):
+        changes = []
+        while True:
+            try:
+                changes.append(self._next_service_changes.get_nowait())
+            except Empty:
+                return changes
 
     def _warn_once(self, row_id, message, exc_info=False):
         """Logs a row warning only the first time it occurs for that row,

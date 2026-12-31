@@ -2,7 +2,7 @@ import argparse
 import time
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, time as clock_time, timedelta
 from typing import Dict, List, Optional
 
 from uk_train_tracker.service_info import Service, ServiceGroup
@@ -228,6 +228,9 @@ class ServiceCoordinator:
         # Track which services we need to remove after the loop
         to_remove = []
 
+        for service in self.sheet.take_next_service_changes():
+            self._notify_next_service_changed(service, now)
+
         for service in self.services:
             if service.cancelled:
                 msg = (
@@ -429,6 +432,90 @@ class ServiceCoordinator:
     def _send_service_message(self, msg: str, service: TrackedService):
         self.messenger.send_message(msg)
 
+    def _notify_next_service_changed(self, service: TrackedService, now: datetime):
+        if self.services.get_next_service() is not service:
+            self._logger.info("Next-service change skipped: service is no longer next")
+            return
+        if service.outbound:
+            self._logger.info(
+                f"Next-service change skipped: {service.get_id()} is outbound"
+            )
+            return
+        if service.cancelled or service.scheduled_dt <= now:
+            self._logger.info(
+                f"Next-service change skipped: {service.get_id()} is cancelled or past"
+            )
+            return
+        minutes = int((service.scheduled_dt - now).total_seconds() // 60)
+        hours, minutes = divmod(minutes, 60)
+        time_str = f"{hours}h {minutes}m" if hours else f"{minutes}m"
+        msg = (
+            f"Your next service has changed: the {service.time} from "
+            f"{service.start.name} to {service.dest.name}. "
+            f"You have {time_str} until then."
+        )
+        self._send_service_message(msg, service)
+        service.notified_next = True
+
+    def _outbound_calling_points(self, service: TrackedService) -> str:
+        locations = service.service_details or []
+
+        def matches(location, station):
+            return bool(
+                (station.tiploc and location.get("tiploc") == station.tiploc)
+                or (station.crs and location.get("crs") == station.crs)
+            )
+
+        start = next(
+            (i for i, location in enumerate(locations) if matches(location, service.start)),
+            None,
+        )
+        end = next(
+            (i for i, location in enumerate(locations)
+             if start is not None and i > start and matches(location, service.dest)),
+            None,
+        )
+        if start is None or end is None:
+            self._logger.warning(
+                f"Cannot show outbound calling points for {service.get_id()}: "
+                "service locations or journey endpoints unavailable"
+            )
+            return ""
+
+        stops = []
+        for location in locations[start + 1:end]:
+            if location.get("isPass") or location.get("isOperational"):
+                continue
+            name = location.get("locationName") or location.get("crs") or location.get("tiploc")
+            value = next(
+                (location.get(key) for key in ("sta", "std")
+                 if location.get(key) and location.get(f"{key}Specified", True)),
+                None,
+            )
+            if not name or not value:
+                self._logger.warning(
+                    f"Missing outbound calling point name or time for {service.get_id()}: "
+                    f"{location.get('tiploc') or location.get('crs') or 'unknown'}"
+                )
+                continue
+            if not isinstance(value, str):
+                self._logger.warning(
+                    f"Invalid outbound calling point time for {service.get_id()}: {value!r}"
+                )
+                continue
+            try:
+                time_value = datetime.fromisoformat(value).strftime("%H:%M")
+            except ValueError:
+                try:
+                    time_value = clock_time.fromisoformat(value).strftime("%H:%M")
+                except ValueError:
+                    self._logger.warning(
+                        f"Invalid outbound calling point time for {service.get_id()}: {value!r}"
+                    )
+                    continue
+            stops.append(f"{name} {time_value}")
+        return "Calling at: " + ", ".join(stops) if stops else ""
+
     def _send_departure_alert(self, service: TrackedService, mins: int):
         status = "will depart" if service.estimated_dep else "is scheduled to depart"
         msg = f"The {service.time} {service.start.name} to {service.dest.name} {status} in *{mins}* mins"
@@ -438,6 +525,11 @@ class ServiceCoordinator:
 
         if service.rid and not service.notified_15:
             msg += f"\nTrack: {service.get_rtt_link()}"
+
+        if service.outbound and not service.notified_15:
+            calling_points = self._outbound_calling_points(service)
+            if calling_points:
+                msg += f"\n{calling_points}"
 
         if self.allocation_tracker is not None and service.uid:
             formation = self._get_formation(service)
