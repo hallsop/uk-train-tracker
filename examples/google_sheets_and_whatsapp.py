@@ -454,6 +454,11 @@ class ServiceCoordinator:
         if next_s is None:
             self._logger.info("Next-train message skipped: no services left")
             return
+        if next_s.outbound:
+            self._logger.info(
+                f"Next-train message skipped: {next_s.get_id()} is outbound"
+            )
+            return
         if next_s.notified_next:
             self._logger.info(
                 f"Next-train message skipped: already sent for {next_s.get_id()}"

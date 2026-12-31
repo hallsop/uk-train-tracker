@@ -118,7 +118,7 @@ class OutboundTests(unittest.TestCase):
              unittest.mock.call("later", outbound=False, unit_info="")],
         )
 
-    def test_next_train_uses_the_next_services_flag(self):
+    def test_next_train_skips_outbound_and_allows_unchecked_service(self):
         bot = object.__new__(PubCrawlServiceCoordinator)
         bot._logger = logging.getLogger("test")
         bot.messenger = Mock()
@@ -134,9 +134,36 @@ class OutboundTests(unittest.TestCase):
         )
         bot.services = SimpleNamespace(get_next_service=lambda: service)
         bot._handle_next_train()
+        bot.messenger.send_message.assert_not_called()
+        self.assertFalse(service.notified_next)
+        self.assertFalse(bot.send_next_train_trigger)
+
+        service.outbound = False
+        bot.send_next_train_trigger = True
+        bot._handle_next_train()
+        self.assertTrue(service.notified_next)
         self.assertEqual(
             bot.messenger.send_message.call_args.kwargs,
-            {"processor_kwargs": {"outbound": True, "unit_info": ""}},
+            {"processor_kwargs": {"outbound": False, "unit_info": ""}},
+        )
+
+    def test_outbound_departure_alert_is_still_sent(self):
+        bot = object.__new__(PubCrawlServiceCoordinator)
+        bot.messenger = Mock()
+        bot.allocation_tracker = None
+        service = self.make_service()
+        service.outbound = True
+        service.estimated_dep = None
+        service.notified_15 = True
+        service.start.name = "Start"
+        service.dest.name = "Destination"
+        bot._send_departure_alert(service, 5)
+        bot.messenger.send_message.assert_called_once()
+        self.assertIn(
+            "in *5* mins", bot.messenger.send_message.call_args.args[0]
+        )
+        self.assertTrue(
+            bot.messenger.send_message.call_args.kwargs["processor_kwargs"]["outbound"]
         )
 
     def test_outbound_prompt_retries_drink_reference_and_preserves_details(self):
