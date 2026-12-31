@@ -114,8 +114,8 @@ class OutboundTests(unittest.TestCase):
         messenger.do_update()
         self.assertEqual(
             messenger.pre_message_processor.call_args_list,
-            [unittest.mock.call("outbound", outbound=True),
-             unittest.mock.call("later", outbound=False)],
+            [unittest.mock.call("outbound", outbound=True, unit_info=""),
+             unittest.mock.call("later", outbound=False, unit_info="")],
         )
 
     def test_next_train_uses_the_next_services_flag(self):
@@ -136,22 +136,57 @@ class OutboundTests(unittest.TestCase):
         bot._handle_next_train()
         self.assertEqual(
             bot.messenger.send_message.call_args.kwargs,
-            {"processor_kwargs": {"outbound": True}},
+            {"processor_kwargs": {"outbound": True, "unit_info": ""}},
         )
 
     def test_outbound_prompt_retries_drink_reference_and_preserves_details(self):
         bot = self.make_bot(["Plenty of time for a pint!", "All aboard for the adventure!"])
-        message = "The 09:00 AAA to BBB\nTrack: https://example.com/train\nUnit 800123"
-        result = bot.alter_text_pub_train_style(message, outbound=True)
+        message = "The 09:00 AAA to BBB\nTrack: https://example.com/train"
+        result = bot.alter_text_pub_train_style(
+            message, outbound=True, unit_info="Unit 800123"
+        )
         self.assertEqual(
             result,
             "The *09:00* AAA to BBB\nAll aboard for the adventure!\n"
-            "Track: https://example.com/train\nUnit 800123",
+            "Track: https://example.com/train",
         )
         self.assertEqual(bot.client.models.generate_content.call_count, 2)
         config = bot.client.models.generate_content.call_args.kwargs["config"]
         self.assertIn("outbound journey to the first pub", config.system_instruction)
+        self.assertIn("Class 800", config.system_instruction)
         self.assertNotIn("Blend in British pub culture", config.system_instruction)
+
+    def test_unit_numbers_are_removed_before_queueing(self):
+        bot = object.__new__(PubCrawlServiceCoordinator)
+        bot.messenger = Mock()
+        bot._send_service_message(
+            "Train update\nTrack: https://example.com/train\n"
+            "Unit 800123+802001 | 10 coaches | ♿ accessible toilet",
+            self.make_service(),
+        )
+        self.assertEqual(
+            bot.messenger.send_message.call_args.args[0],
+            "Train update\nTrack: https://example.com/train\n"
+            "Allocation: 10 coaches | ♿ accessible toilet",
+        )
+        self.assertEqual(
+            bot.messenger.send_message.call_args.kwargs["processor_kwargs"]["unit_info"],
+            "Unit 800123+802001",
+        )
+
+    def test_unit_only_line_is_removed_before_queueing(self):
+        bot = object.__new__(PubCrawlServiceCoordinator)
+        bot.messenger = Mock()
+        bot._send_service_message("Train update\nUnit 800123", self.make_service())
+        self.assertEqual(bot.messenger.send_message.call_args.args[0], "Train update")
+
+    def test_allocation_footer_survives_rewrite(self):
+        bot = self.make_bot(["All aboard!"])
+        message = "The 09:00 train\nAllocation: 5 coaches | toilet onboard"
+        self.assertEqual(
+            bot.alter_text_pub_train_style(message, unit_info="Unit 800123"),
+            "The *09:00* train\nAll aboard!\nAllocation: 5 coaches | toilet onboard",
+        )
 
     def test_outbound_falls_back_when_all_lines_mention_drinks(self):
         bot = self.make_bot(["A pint awaits!"] * 3)

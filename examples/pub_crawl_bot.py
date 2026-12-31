@@ -51,7 +51,7 @@ OPENING_WORDS_TO_COMPARE = 2
 
 # Lines passed through untouched below the themed line (tracking link,
 # allocation info), so Gemini can't mangle them.
-FOOTER_LINE = re.compile(r"^(Track:|Unit\s|https?://)")
+FOOTER_LINE = re.compile(r"^(Track:|Allocation:|https?://)")
 
 OUTBOUND_DRINK_WORDS = re.compile(
     r"\b(?:drink(?:s|ing)?|pints?|ales?|beers?|ciders?|lagers?|stouts?|"
@@ -178,7 +178,19 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         return {"🎨 Pub crawl": {"Theme": THEMES[self.seed]}}
 
     def _send_service_message(self, msg: str, service):
-        self.messenger.send_message(msg, processor_kwargs={"outbound": service.outbound})
+        lines, unit_info = [], ""
+        for line in msg.splitlines():
+            match = re.fullmatch(r"\s*(Unit\s+[\d+]+)(?:\s*\|\s*(.*))?\s*", line)
+            if match:
+                unit_info = match.group(1)
+                if match.group(2):
+                    lines.append(f"Allocation: {match.group(2)}")
+            else:
+                lines.append(line)
+        self.messenger.send_message(
+            "\n".join(lines),
+            processor_kwargs={"outbound": service.outbound, "unit_info": unit_info},
+        )
 
     @retry(
         # Wait 2^x * 2 seconds between retries, maxing at 60 seconds
@@ -188,7 +200,9 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         # Only retry if it's a 429 (ResourceExhausted)
         retry=retry_if_exception_type(exceptions.ResourceExhausted),
     )
-    def alter_text_pub_train_style(self, user_text: str, *, outbound: bool = False):
+    def alter_text_pub_train_style(
+        self, user_text: str, *, outbound: bool = False, unit_info: str = ""
+    ):
         # Gemini only writes the themed line; the train details and footer
         # (tracking link, allocation) are assembled here so they can't be
         # mangled. Each request is stateless with a randomly picked style: a
@@ -202,7 +216,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "drinks, alcohol or having time to drink."
             if outbound else self._drinks_rule(mins)
         )
-        unit_rule = self._unit_rule(user_text)
+        unit_rule = self._unit_rule(unit_info)
         recent = "\n".join(f"- {m}" for m in self.recent_lines) or "- (none yet)"
         context = (
             "Use the excitement of heading to the first pub"
@@ -229,7 +243,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "insults, metaphors or emoji combinations:\n"
             f"{recent}"
         )
-        allowed_classes = self._unit_classes(user_text)
+        allowed_classes = self._unit_classes(unit_info)
         recent_openings = {self._opening(m) for m in self.recent_lines}
         line = None
         for attempt in range(1, MAX_REWRITE_ATTEMPTS + 1):
@@ -346,8 +360,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         if HITACHI_CLASSES & set(classes) and random.random() < HITACHI_JAB_CHANCE:
             notes.append(HITACHI_JAB)
         return (
-            "This train is " + "; also ".join(notes) + ". Keep the unit number "
-            "exactly as given, and match your excitement to this (react mostly "
+            "This train is " + "; also ".join(notes) + ". Match your excitement "
+            "to this (react mostly "
             f"to the most exciting one). You may say e.g. 'Class {classes[0]}'."
         )
 
@@ -404,7 +418,7 @@ def main():
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "Enrich departure alerts with unit number/coach count/toilet "
+            "Use allocation data for train class/coach count/toilet "
             "info from the Allocation & Consist feed, looked up by service "
             "UID (best-effort - requires ALLOC_CONSIST_KAFKA_* creds). On "
             "by default; use --no-include_allocation_data to disable. When "
