@@ -119,20 +119,29 @@ class Service:
 
     def _resolve_uid_rid(self):
         """Finds and assigns the UID from the local timetable file."""
-        uids = CIF_TIMETABLE.find_service_uid(
-            self.start, self.time, self.dest, self._date
-        )
-        uids += CIF_TIMETABLE.find_service_uid(
-            self.start, self.time, self.dest, self._date, update=True
-        )
+        uids = self._candidate_uids()
         uid, rid = None, None
         for uid in uids:
-            # We trust this to be much more up to date than the CIF timetable which can have duplicates
-            # If any matching rid is found we assume this is the running service
+            # RID lookup confirms which timetable candidate runs on this date.
             rid = self._resolve_rid(uid)
             if rid:
                 break
         return (UID(uid) if uid else None), rid
+
+    def _candidate_uids(self):
+        self._refresh_station_mappings()
+        full_uids = CIF_TIMETABLE.find_service_uid(
+            self.start, self.time, self.dest, self._date
+        )
+        update_uids = CIF_TIMETABLE.find_service_uid(
+            self.start, self.time, self.dest, self._date, update=True
+        )
+        return list(dict.fromkeys(full_uids + update_uids))
+
+    def _refresh_station_mappings(self):
+        for station in (self.start, self.dest):
+            if not station.tiploc and station.crs:
+                station.tiploc = CIF_TIMETABLE.get_station(target_crs=station.crs)
 
     def _resolve_rid(self, uid):
         if not uid:
@@ -153,19 +162,30 @@ class Service:
         return self._date.strftime("%Y%m%d")
 
     def check_for_update(self):
-        uids = CIF_TIMETABLE.find_service_uid(
-            self.start, self.time, self.dest, date=self._date, update=True
-        )
+        self._refresh_station_mappings()
+        uids = [self.uid] if self.uid else []
+        if self.uid:
+            rid = self._resolve_rid(self.uid)
+            if rid:
+                self._set_resolved_service(self.uid, rid)
+                return
+        uids = [uid for uid in self._candidate_uids() if uid not in uids]
         for uid in uids:
             rid = self._resolve_rid(uid)
             if rid:
-                self.uid = UID(uid)
-                self.rid = rid
-                self.service_details = find_service_details(rid) or []
-                stop = self.get_stop_details(self.start)
-                if stop and stop.get("platform"):
-                    self.platform = Platform(stop.get("platform"))
+                self._set_resolved_service(uid, rid)
                 break
+
+    def _set_resolved_service(self, uid, rid):
+        self.uid = UID(uid)
+        self.rid = rid
+        self.service_details = find_service_details(rid) or []
+        stop = self.get_stop_details(self.start)
+        if stop and stop.get("platform"):
+            self.platform = Platform(stop.get("platform"))
+        logging.getLogger(self.__class__.__name__).info(
+            f"Resolved service {self.get_id()}: UID {self.uid}, RID {self.rid}"
+        )
 
     def get_rtt_link(self, detailed=False):
         link = f"https://www.realtimetrains.co.uk/service/gb-nr:{self.uid}/{self.ssd}"

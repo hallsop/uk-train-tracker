@@ -38,6 +38,8 @@ Add an optional `OUTBOUND` checkbox column to the journey sheet and check it for
 
 After the initial sheet load, if an added or replacement row becomes the next service, the bot announces the change once. OUTBOUND services do not produce this change notification.
 
+Services added before their travel date are retried on each sheet sync once that date arrives if their UID or RID is still missing. Retries use the full timetable (including the weekly fallback) as well as daily amendments, and refresh missing station mappings.
+
 ### Debug WhatsApp number
 Both `examples/pub_crawl_bot.py` and `examples/google_sheets_and_whatsapp.py` support `--debug_whatsapp_number <number>` (reusing the same `WHATSAPP_INSTANCE_ID`/`WHATSAPP_API_TOKEN` Green API instance/token, just a different target number), which sends any `ERROR`-level log message raised anywhere in the process to that number. Repeats from the same line of code are sent at most once every 10 minutes, with a count of how many were muted. Add `--debug_internal_state` as well to also send a diff of the app's own high-level state (per service: resolved UID/RID, whether Darwin data has arrived, which alerts have been sent, unit allocation if `--include_allocation_data` is on, and when it'll be treated as finished; plus the current pub crawl theme) to that number whenever it changes - this is always logged locally regardless of the flag, so you don't need the flag just to see it in the logs.
 
