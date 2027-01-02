@@ -13,6 +13,7 @@ from confluent_kafka import Consumer
 
 from uk_train_tracker.service_info import Service, ServiceGroup
 from uk_train_tracker.constants import DARWIN_KAFKA
+from uk_train_tracker.darwin_schedules import DARWIN_SCHEDULES
 from uk_train_tracker.feed_source import FeedSource
 from uk_train_tracker.processing_stats import ProcessingStats
 from uk_train_tracker.darwin_types import (
@@ -168,6 +169,7 @@ class DarwinTracker:
                 started = time.perf_counter()
 
                 try:
+                    self._remember_schedules(uR)
                     for raw_sched in ensure_list(uR.get("schedule")):
                         with self._services.lock:
                             target_services = self._services.get_services_by_rid(
@@ -207,6 +209,15 @@ class DarwinTracker:
             except Empty:
                 pass  # Just a timeout, loop again and check self._running
             self._stats.maybe_log()
+
+    def _remember_schedules(self, uR):
+        """Saves every schedule, tracked or not, for matching services added
+        later. A failure mustn't stop live updates being processed."""
+        try:
+            for raw_sched in ensure_list(uR.get("schedule")):
+                DARWIN_SCHEDULES.record(raw_sched)
+        except Exception as e:
+            self._log_process_error(e, uR)
 
     def _report_stats(self):
         now = time.time()

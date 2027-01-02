@@ -9,6 +9,8 @@ from typing import Optional
 from threading import Lock
 from google.cloud import storage
 
+from uk_train_tracker.network_rail import NetworkRailTimetable
+
 
 # Local copy of the manually uploaded weekly fallback timetable.
 WEEKLY_PATH = "data/timetable_weekly"
@@ -24,6 +26,7 @@ class CifTimetable:
         self._last_gcp_check = {"full": 0, "update": 0, "weekly": 0}
         self._station_lock = Lock()
         self._station_cache = None
+        self._network_rail = NetworkRailTimetable()
         # Dates we've already reported a missing full timetable for.
         self._missing_reported = set()
         for download_path in ("data/timetable_full", "data/timetable_update"):
@@ -164,9 +167,12 @@ class CifTimetable:
 
     def _prune(self, download_path):
         cutoff = (datetime.today() - timedelta(days=self.KEEP_PAST_DAYS)).strftime("%Y%m%d")
-        for entry in os.listdir(download_path):
+        entries = os.listdir(download_path)
+        # The newest is kept however old: it's a fallback if transfers stop.
+        newest = max((e for e in entries if e.isdigit() and len(e) == 8), default=None)
+        for entry in entries:
             folder = entry.removesuffix(".partial")
-            if folder.isdigit() and len(folder) == 8 and folder < cutoff:
+            if entry != newest and folder.isdigit() and len(folder) == 8 and folder < cutoff:
                 shutil.rmtree(os.path.join(download_path, entry), ignore_errors=True)
                 self._logger.info(f"[GCP] Removed old timetable {entry}")
 
@@ -194,16 +200,33 @@ class CifTimetable:
         if not update and is_today and not os.path.exists(cif_path):
             return self._fallback_timetable(date)
 
+        # Without RDM's amendments, use Network Rail's if today's full
+        # timetable is missing too.
+        if update and not os.path.exists(cif_path):
+            full_path = os.path.join("data", "timetable_full", date.strftime("%Y%m%d"))
+            if not os.path.exists(full_path):
+                backup = self._sync_network_rail()
+                if backup is not None:
+                    return backup
+
         return Path(cif_path)
+
+    def _sync_network_rail(self) -> Optional[Path]:
+        station_files = list(Path(WEEKLY_PATH).glob("*MSN.txt")) + sorted(
+            Path("data/timetable_full").glob("*/*MSN.txt"), reverse=True
+        )
+        return self._network_rail.sync(station_files)
 
     def _fallback_timetable(self, date: datetime) -> Optional[Path]:
         """If today's daily full timetable hasn't arrived (e.g. the RDM file
-        transfer to GCP has stopped), use the weekly one, else the newest
-        daily one we have: schedule matching doesn't check dates, and RID
+        transfer to GCP has stopped), use Network Rail's, else the weekly
+        one, else the newest daily one we have: schedule matching doesn't check dates, and RID
         lookup confirms a service actually runs. Reported once per date."""
         wanted = date.strftime("%Y%m%d")
-        fallback = self._sync_weekly()
+        fallback = self._sync_network_rail()
         if fallback is not None:
+            description = "the Network Rail timetable"
+        elif (fallback := self._sync_weekly()) is not None:
             description = "the weekly timetable"
         else:
             download_path = "data/timetable_full"

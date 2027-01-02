@@ -4,6 +4,7 @@ from datetime import datetime
 from threading import RLock
 
 from uk_train_tracker.cif_timetable import CIF_TIMETABLE
+from uk_train_tracker.darwin_schedules import DARWIN_SCHEDULES
 from uk_train_tracker.ldbsvws import find_service_details, find_service_rid
 from uk_train_tracker.darwin_types import (
     Station,
@@ -118,7 +119,11 @@ class Service:
             return None
 
     def _resolve_uid_rid(self):
-        """Finds and assigns the UID from the local timetable file."""
+        """Finds the UID and RID from Darwin's schedules, else the UID from
+        the local timetable file."""
+        match = self._darwin_match()
+        if match:
+            return UID(match[0]), RID(match[1])
         uids = self._candidate_uids()
         uid, rid = None, None
         for uid in uids:
@@ -127,6 +132,18 @@ class Service:
             if rid:
                 break
         return (UID(uid) if uid else None), rid
+
+    def _darwin_match(self):
+        self._refresh_station_mappings()
+        try:
+            return DARWIN_SCHEDULES.find(
+                self.start.tiploc, self.time, self.dest.tiploc, self.ssd
+            )
+        except Exception as e:
+            logging.getLogger(self.__class__.__name__).error(
+                f"Darwin schedule lookup failed: {e}"
+            )
+            return None
 
     def _candidate_uids(self):
         self._refresh_station_mappings()
@@ -162,7 +179,10 @@ class Service:
         return self._date.strftime("%Y%m%d")
 
     def check_for_update(self):
-        self._refresh_station_mappings()
+        match = self._darwin_match()
+        if match:
+            self._set_resolved_service(match[0], RID(match[1]))
+            return
         uids = [self.uid] if self.uid else []
         if self.uid:
             rid = self._resolve_rid(self.uid)

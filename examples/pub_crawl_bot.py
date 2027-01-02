@@ -60,6 +60,21 @@ OUTBOUND_DRINK_WORDS = re.compile(
     re.IGNORECASE,
 )
 
+# The countdown in a next-service update. It's dropped from the update when the
+# themed line gives it instead.
+TIME_LEFT = re.compile(r"\s*You have (?:(\d+)h )?(\d+)m until then\.")
+
+# A length of time ("41m", "*5* mins", "forty-one minutes", "half an hour").
+# Where the update keeps its countdown, the themed line mustn't repeat it.
+DURATION = re.compile(
+    r"(?:\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+    r"twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|"
+    r"(?:twen|thir|for|fif|six|seven|eigh|nine)ty)\b\*?[\s-]*"
+    r"(?:m|h|mins?|minutes?|hrs?|hours?)\b"
+    r"|\b(?:half|quarter)[\s-]+(?:of[\s-]+)?an[\s-]+hour\b)",
+    re.IGNORECASE,
+)
+
 # Gemini may only suggest another drink if the next departure is at least
 # this many minutes away. Decided in code, as the model ignored the rule.
 MIN_MINS_FOR_ANOTHER_DRINK = 20
@@ -165,12 +180,12 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             )
         if mins < MIN_MINS_FOR_ANOTHER_DRINK:
             return (
-                f"The next train leaves in about {mins} minutes, so there's no "
+                "The next train leaves soon, so there's no "
                 "time for another drink, pint or round: do NOT suggest one. "
                 "Nudge them towards the train, in your own words."
             )
         return (
-            f"The next train is {mins} minutes away, so you may suggest "
+            "There's plenty of time before the next train, so you may suggest "
             "another pint or round."
         )
 
@@ -217,6 +232,20 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             if outbound else self._drinks_rule(mins)
         )
         unit_rule = self._unit_rule(unit_info)
+        time_left = self._time_left(details)
+        if time_left:
+            time_rule = (
+                f"Your line MUST tell the group they have {time_left}, using "
+                f"exactly the words '{time_left}'. Don't state clock times, "
+                "platforms or delays"
+            )
+            prompt_details = details
+        else:
+            time_rule = (
+                "Don't state times, platforms, delays or countdowns (they're in "
+                "the update already)"
+            )
+            prompt_details = self._without_durations(details)
         recent = "\n".join(f"- {m}" for m in self.recent_lines) or "- (none yet)"
         context = (
             "Use the excitement of heading to the first pub"
@@ -232,8 +261,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             "RULES:\n"
             "- Reply with ONLY your themed line (one or two short sentences). "
             "Don't repeat the train details, and no URLs.\n"
-            "- Don't state times, platforms, delays or countdowns (they're in "
-            "the update already). Never invent reasons, buses or other facts.\n"
+            f"- TIME: {time_rule}. Never invent reasons, buses or other facts.\n"
             "- This is WhatsApp, not Markdown: bold with ONE asterisk each side, "
             "never **double asterisks**.\n"
             f"- DRINKS: {drinks_rule}\n"
@@ -249,7 +277,7 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         for attempt in range(1, MAX_REWRITE_ATTEMPTS + 1):
             response = self.client.models.generate_content(
                 model="gemini-3.5-flash-lite",
-                contents=f"Train update:\n{details}",
+                contents=f"Train update:\n{prompt_details}",
                 config=types.GenerateContentConfig(
                     system_instruction=sys_instr,
                     temperature=1.2,
@@ -282,6 +310,20 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
                     f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
                 )
                 continue
+            if time_left and not re.search(
+                rf"\b{time_left}\b", text.replace("*", ""), re.IGNORECASE
+            ):
+                self._logger.warning(
+                    f"Gemini left out the time remaining (attempt {attempt}/"
+                    f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+                )
+                continue
+            if not time_left and DURATION.search(text):
+                self._logger.warning(
+                    f"Gemini repeated the countdown (attempt {attempt}/"
+                    f"{MAX_REWRITE_ATTEMPTS}), rejecting: {text!r}"
+                )
+                continue
             line = text
             if self._opening(text) not in recent_openings:
                 break
@@ -304,6 +346,8 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
             # Logged only (not rejected): it could be harmless, e.g. "2 pints".
             self._logger.warning(f"Gemini line has numbers not in the input: {new_numbers}")
         self.recent_lines.append(line)
+        if time_left:
+            details = TIME_LEFT.sub("", details)
         return self._assemble(details, line, footer)
 
     @staticmethod
@@ -319,6 +363,24 @@ class PubCrawlServiceCoordinator(ServiceCoordinator):
         # Bold the times, as WhatsApp does with single asterisks.
         details = re.sub(r"(?<![*\d])(\d{1,2}:\d{2})(?![*\d])", r"*\1*", details)
         return "\n".join(part for part in (details, line, footer) if part)
+
+    @staticmethod
+    def _without_durations(details: str) -> str:
+        """``details`` minus its countdown, so Gemini has no number to echo."""
+        return DURATION.sub("a little while", details)
+
+    @staticmethod
+    def _time_left(details: str) -> Optional[str]:
+        """The update's countdown in words ("1 hour 5 minutes"), if it has one."""
+        match = TIME_LEFT.search(details)
+        if not match:
+            return None
+        parts = [
+            f"{value} {unit}{'' if value == '1' else 's'}"
+            for value, unit in zip(match.groups(), ("hour", "minute"))
+            if value and value != "0"
+        ]
+        return " ".join(parts) or "0 minutes"
 
     @staticmethod
     def _clean_line(text: str) -> str:
